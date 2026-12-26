@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS job_items (
 );
 CREATE INDEX IF NOT EXISTS idx_items_job_status ON job_items(job_id, status);
 
+CREATE TABLE IF NOT EXISTS pending_chats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    link TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'source',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runtime_flags (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -140,6 +147,28 @@ class Database:
     def _init(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+
+    # ── Pending (unresolved / dry-run) chats ─────────────────────────
+    def add_pending_chat(self, link: str, kind: str = "source") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO pending_chats(link, kind, created_at) VALUES (?, ?, ?)",
+                (link, kind, iso(utcnow()) or ""),
+            )
+
+    def list_pending_chats(self, kind: str | None = None) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            if kind:
+                rows = conn.execute(
+                    "SELECT * FROM pending_chats WHERE kind=? ORDER BY id", (kind,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM pending_chats ORDER BY id").fetchall()
+            return [dict(r) for r in rows]
+
+    def remove_pending_chat(self, link: str) -> None:
+        with self.connect() as conn:
+            conn.execute("DELETE FROM pending_chats WHERE link=?", (link,))
 
     # ── Runtime flags ────────────────────────────────────────────────
     def get_flag(self, key: str, default: str | None = None) -> str | None:

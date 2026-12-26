@@ -36,9 +36,12 @@ class Migrator:
             raise RuntimeError("Target group is not configured. Use /settarget <link> first.")
 
         if resume_existing and (existing := self.db.find_resumable_migration()):
-            job_id = int(existing["id"])
-            log.info("resuming incomplete migration job=%s", job_id)
-            return job_id
+            import json
+            existing_target = json.loads(existing.get("payload") or "{}").get("target_entity_id")
+            if existing_target == target.entity_id:
+                job_id = int(existing["id"])
+                log.info("resuming incomplete migration job=%s", job_id)
+                return job_id
 
         threshold = settings.min_messages if min_messages is None else min_messages
         members = self.db.list_members(min_messages=threshold)
@@ -61,7 +64,9 @@ class Migrator:
         job = self.db.get_job(job_id)
         if not job:
             raise RuntimeError(f"Job {job_id} not found")
-        target_id = int(job["payload"].get("target_entity_id") or 0)
+        import json
+        payload = json.loads(job["payload"]) if isinstance(job["payload"], str) else (job["payload"] or {})
+        target_id = int(payload.get("target_entity_id") or 0)
         if not target_id:
             raise RuntimeError("Job has no target group")
 
@@ -100,6 +105,8 @@ class Migrator:
                 if counts.get("running", 0) > 0:
                     await asyncio.sleep(1)
                     continue
+                if not any(counts.get(s, 0) for s in ("pending", "failed")):
+                    break  # All items processed; finish immediately.
                 idle_checks += 1
                 # Wait briefly for cooldowns/quotas to free up; don't hang forever.
                 if idle_checks > 12:
@@ -113,8 +120,7 @@ class Migrator:
             if not acc:
                 no_account_rounds += 1
                 if no_account_rounds > 6:
-                    abort_error = "No eligible accounts available (all in cooldown or quota)"
-                    log.warning("job=%s stopped: %s", job_id, abort_error)
+                    log.warning("job=%s paused: all accounts in cooldown or quota (resumable)", job_id)
                     break
                 log.info("no eligible account right now; waiting 20s (%s/6, job=%s)", no_account_rounds, job_id)
                 await asyncio.sleep(20)

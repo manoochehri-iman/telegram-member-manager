@@ -125,6 +125,11 @@ class ControlBot:
                     f"#{c.id} {c.title or c.entity_id} | @{c.username or '-'} | "
                     f"آخرین اسکن={c.last_scanned_at or '-'} | cursor={c.scan_cursor_id}"
                 )
+            pending = self.db.list_pending_chats()
+            if pending:
+                lines.append("⏳ در انتظار عضویت:")
+                for p in pending:
+                    lines.append(f"  {p['link']} ({p['kind']})")
             await msg.answer("\n".join(lines))
 
         @dp.message(Command("target"))

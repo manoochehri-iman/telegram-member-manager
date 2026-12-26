@@ -115,6 +115,12 @@ class Collector:
                     if batch_count % 500 == 0 and min_seen is not None:
                         self.db.update_scan_cursor(chat.id, min_seen)
 
+                    if (
+                        settings.max_active_per_source > 0
+                        and len(unique_users) >= settings.max_active_per_source
+                    ):
+                        break
+
                 if min_seen is not None:
                     self.db.update_scan_cursor(chat.id, min_seen)
                 break
@@ -128,13 +134,14 @@ class Collector:
                 log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
                 await asyncio.sleep(wait + 1)
 
+        stored = self.db.get_chat(chat.entity_id)
         summary = {
             "chat_id": chat.id,
             "title": chat.title,
             "scanned": scanned,
             "new_events": new_events,
             "unique_users": len(unique_users),
-            "cursor": self.db.get_chat(chat.entity_id).scan_cursor_id if self.db.get_chat(chat.entity_id) else cursor,
+            "cursor": stored.scan_cursor_id if stored else cursor,
         }
         log.info("collected chat=%s: %s", chat.id, summary)
         return summary

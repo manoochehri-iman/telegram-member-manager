@@ -61,8 +61,9 @@ class Orchestrator:
             if acc and ref.mode != "invite":
                 entity = await get_entity_for_ref(self.pool.client(acc.id), ref)
         if entity is None:
+            self.db.add_pending_chat(raw_link.strip(), ChatKind.SOURCE)
             self.db.log_event("WARNING", "source", f"registered pending source {ref.label}")
-            return f"✅ منبع ثبت شد (اتصال در اجرای بعدی): {ref.label}"
+            return f"✅ منبع ثبت شد (عضویت در اجرای بعدی): {ref.label}"
         chat = self.db.upsert_chat(
             entity.id,
             title=getattr(entity, "title", "") or "",
@@ -77,7 +78,11 @@ class Orchestrator:
         ref = parse_chat_link(raw_link)
         entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
         if entity is None:
-            raise RuntimeError(" couldn't resolve target group (dry-run needs a public link)")
+            self.db.add_pending_chat(raw_link.strip(), ChatKind.TARGET)
+            raise RuntimeError(
+                "امکان شناسایی گروه مقصد در این مرحله نبود (در حالت DRY-RUN لینک عمومی لازم است). "
+                "لینک ثبت شد و پس از فعال‌سازی اجرا، به‌خودی‌کار تنظیم می‌شود."
+            )
         self.db.clear_chat_kind("target")
         chat = self.db.upsert_chat(
             entity.id,
@@ -177,15 +182,38 @@ class Orchestrator:
             self.active_job_id = None
 
     async def _join_sources(self) -> int:
-        sources = self.db.list_chats("source")
+        if not settings.enable_real_actions:
+            return 0
         count = 0
+
+        # First resolve links that could not be joined during DRY-RUN setup.
+        for pending in self.db.list_pending_chats():
+            try:
+                entity, _ = await self.joiner.join(pending["link"], pending["kind"])
+                if entity is not None:
+                    if pending["kind"] == ChatKind.TARGET:
+                        self.db.clear_chat_kind("target")
+                        with self.db.connect() as conn:
+                            conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))
+                    self.db.remove_pending_chat(pending["link"])
+                    count += 1
+            except Exception as exc:
+                log.warning("pending join %s failed: %s", pending["link"], exc)
+
+        sources = self.db.list_chats("source")
         for chat in sources:
             link = link_for_chat(chat.username, chat.invite_hash)
-            if not link or not settings.enable_real_actions:
+            if not link:
                 continue
             try:
-                await self.joiner.join(link, ChatKind.SOURCE)
-                count += 1
+                if settings.join_all_accounts_to_sources:
+                    for acc in self.db.list_accounts():
+                        if self.pool.client(acc.id):
+                            await self.joiner.join(link, ChatKind.SOURCE)
+                            count += 1
+                else:
+                    await self.joiner.join(link, ChatKind.SOURCE)
+                    count += 1
             except Exception as exc:
                 log.warning("join source=%s failed: %s", chat.entity_id, exc)
         return count

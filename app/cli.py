@@ -47,7 +47,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
-    sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
+    reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
+    reset.add_argument("--yes", action="store_true")
     sub.add_parser("bot", help="Run control bot + workers")
     return p
 

@@ -19,7 +19,7 @@ from telethon.sessions import StringSession
 from app.config import settings
 from app.db import Database
 from app.logging_setup import get_logger
-from app.models import AccountRecord, AccountStatus, iso, utcnow
+from app.models import AccountRecord, AccountStatus, iso, parse_dt, utcnow
 
 log = get_logger("accounts")
 
@@ -114,12 +114,13 @@ class AccountPool:
             flood_until = None
             if acc.flood_until:
                 try:
-                    from app.models import parse_dt
                     flood_until = parse_dt(acc.flood_until)
                 except ValueError:
                     flood_until = None
             if flood_until and flood_until > now:
                 continue
+            if acc.status == AccountStatus.COOLDOWN:
+                self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
             if action == "add":
                 if acc.adds_last_hour >= settings.max_adds_per_account_per_hour:
                     continue
@@ -130,16 +131,23 @@ class AccountPool:
 
     def pick(self, action: str = "add", exclude: int | None = None) -> AccountRecord | None:
         candidates = self._eligible(action)
-        if exclude is not None:
+        # Never exclude the only available account (e.g. single-account deployments).
+        if exclude is not None and len(candidates) > 1:
             candidates = [c for c in candidates if c.id != exclude]
         if not candidates:
             return None
         ids = {c.id for c in candidates}
         for _ in range(len(ids) * 2 + 1):
-            chosen_id = next(self._rr)
+            try:
+                chosen_id = next(self._rr)
+            except StopIteration:
+                self._rr = itertools.cycle(sorted(ids))
+                chosen_id = next(self._rr)
             if chosen_id in ids:
                 return next(c for c in candidates if c.id == chosen_id)
-        return candidates[0]
+        self._rr = itertools.cycle(sorted(ids))
+        chosen_id = next(self._rr)
+        return next(c for c in candidates if c.id == chosen_id)
 
     def pick_any_connected(self) -> AccountRecord | None:
         for acc in self.db.list_accounts():
@@ -172,14 +180,17 @@ class AccountPool:
             return cls_name in ("ChannelParticipantCreator", "ChannelParticipantAdmin")
         except (errors.UserNotParticipantError, errors.ChannelInvalidError):
             return False
-        except Exception:
-            # Basic (non-supergroup) chats: successful participant listing implies membership.
-            try:
-                await client.get_participants(entity, limit=1)
-                return True
-            except Exception as exc:
-                log.debug("admin-check account=%s failed: %s", account_id, exc)
-                return False
+        except Exception as exc:
+            # Basic (non-supergroup) chats carry creator/admin_rights directly on the Chat object.
+            from telethon.tl.types import Chat as TlChat
+            if isinstance(entity, TlChat):
+                rights = getattr(entity, "admin_rights", None)
+                return bool(
+                    getattr(entity, "creator", False)
+                    or (rights is not None and getattr(rights, "invite_users", False))
+                )
+            log.debug("admin-check account=%s failed: %s", account_id, exc)
+            return False
 
     # ── Interactive login / session import-export ───────────────────
     async def login(self, phone: str, session_string: str | None = None) -> AccountRecord:

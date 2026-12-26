@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     min_messages: int = 1
     max_messages_per_chat: int = 50_000
     max_active_per_source: int = 0
+    join_all_accounts_to_sources: bool = False
     skip_bots: bool = True
     skip_channel_posts: bool = True
 
