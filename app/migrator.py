@@ -1,0 +1,192 @@
+"""Resumable member-migration worker with per-account quotas and flood control."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+
+from telethon import errors, functions
+
+from app.account_manager import PERMANENT_CHAT_ERRORS, PERMANENT_USER_ERRORS, AccountPool, classify_error
+from app.config import settings
+from app.db import Database
+from app.logging_setup import get_logger
+from app.models import JobStatus, ItemStatus, utcnow
+from app.rate_limiter import RateLimiter
+
+log = get_logger("migrator")
+
+
+class Migrator:
+    def __init__(self, db: Database, pool: AccountPool, limiter: RateLimiter) -> None:
+        self.db = db
+        self.pool = pool
+        self.limiter = limiter
+
+    def create_job(
+        self,
+        limit: int | None = None,
+        min_messages: int | None = None,
+        created_by: int | None = None,
+        resume_existing: bool = True,
+    ) -> int:
+        target = self.db.get_target_chat()
+        if not target:
+            raise RuntimeError("Target group is not configured. Use /settarget <link> first.")
+
+        if resume_existing and (existing := self.db.find_resumable_migration()):
+            job_id = int(existing["id"])
+            log.info("resuming incomplete migration job=%s", job_id)
+            return job_id
+
+        threshold = settings.min_messages if min_messages is None else min_messages
+        members = self.db.list_members(min_messages=threshold)
+        if limit is not None and limit > 0:
+            members = members[:limit]
+        if not members:
+            raise RuntimeError("No active members collected yet. Run /collect first.")
+
+        job_id = self.db.create_job(
+            "migrate",
+            {"target_entity_id": target.entity_id, "target_title": target.title, "limit": limit},
+            created_by=created_by,
+        )
+        for member in members:
+            self.db.add_job_item(job_id, user_id=member.user_id, entity_id=target.entity_id)
+        log.info("created migration job=%s with %s members -> %s", job_id, len(members), target.title)
+        return job_id
+
+    async def run_job(self, job_id: int) -> dict[str, Any]:
+        job = self.db.get_job(job_id)
+        if not job:
+            raise RuntimeError(f"Job {job_id} not found")
+        target_id = int(job["payload"].get("target_entity_id") or 0)
+        if not target_id:
+            raise RuntimeError("Job has no target group")
+
+        if not settings.enable_real_actions:
+            total = self.db.job_counts(job_id)["total"]
+            with self.db.connect() as conn:
+                conn.execute(
+                    "UPDATE job_items SET status='skipped', last_error='dry_run' "
+                    "WHERE job_id=? AND status IN ('pending','failed','running')",
+                    (job_id,),
+                )
+            self.db.update_job(job_id, JobStatus.PARTIAL, "DRY-RUN: no members were added")
+            return {"job_id": job_id, "dry_run": True, "would_add": total}
+
+        self.db.requeue_job_items(job_id)
+        self.db.update_job(job_id, JobStatus.RUNNING)
+        last_account: int | None = None
+        abort_error: str | None = None
+        idle_checks = 0
+        no_account_rounds = 0
+
+        while True:
+            if self.db.stop_requested:
+                self.db.requeue_job_items(job_id)
+                self.db.update_job(job_id, JobStatus.STOPPED)
+                log.info("job=%s stopped by operator", job_id)
+                break
+
+            if self.db.pause_requested:
+                await asyncio.sleep(2)
+                continue
+
+            item = self.db.next_job_item(job_id, utcnow())
+            if item is None:
+                counts = self.db.job_counts(job_id)
+                if counts.get("running", 0) > 0:
+                    await asyncio.sleep(1)
+                    continue
+                idle_checks += 1
+                # Wait briefly for cooldowns/quotas to free up; don't hang forever.
+                if idle_checks > 12:
+                    log.warning("job=%s has eligible accounts cooling down or in quota", job_id)
+                    break
+                await asyncio.sleep(5)
+                continue
+
+            idle_checks = 0
+            acc = self.pool.pick("add", exclude=last_account if last_account else None)
+            if not acc:
+                no_account_rounds += 1
+                if no_account_rounds > 6:
+                    abort_error = "No eligible accounts available (all in cooldown or quota)"
+                    log.warning("job=%s stopped: %s", job_id, abort_error)
+                    break
+                log.info("no eligible account right now; waiting 20s (%s/6, job=%s)", no_account_rounds, job_id)
+                await asyncio.sleep(20)
+                continue
+            no_account_rounds = 0
+
+            item_id = item["id"]
+            user_id = int(item["user_id"])
+            self.db.claim_job_item(item_id, acc.id)
+            last_account = acc.id
+            await self.limiter.acquire(acc.id, "add")
+
+            try:
+                client = self.pool.client(acc.id)
+                if not client:
+                    raise RuntimeError("Account disconnected")
+                entity = await client.get_entity(target_id)
+                await client(functions.messages.AddChatUserRequest(
+                    chat_id=entity, user_id=user_id, fwd_limit=0
+                ))
+                self.db.finish_job_item(item_id, ItemStatus.DONE)
+                self.pool.note_action(acc.id, is_add=True)
+                self.db.log_event("INFO", "migrate", f"added user={user_id} via account={acc.id}", {"job": job_id})
+            except errors.UserAlreadyParticipantError:
+                self.db.finish_job_item(item_id, ItemStatus.DONE)
+            except errors.PeerFloodError:
+                pool = self.pool
+                pool.mark_flood(acc.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
+                self.limiter.note_flood(acc.id, settings.peer_flood_cooldown_seconds)
+                self.db.finish_job_item(item_id, ItemStatus.PENDING, "peer_flood")
+                log.warning("peer flood on account=%s, item=%s requeued immediately", acc.id, item_id)
+            except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
+                wait = int(exc.seconds)
+                self.pool.mark_flood(acc.id, wait)
+                self.limiter.note_flood(acc.id, wait)
+                if wait > settings.flood_wait_max_sleep:
+                    self.db.finish_job_item(item_id, ItemStatus.PENDING, f"flood_wait:{wait}", utcnow() + timedelta(seconds=60))
+                else:
+                    self.db.finish_job_item(item_id, ItemStatus.PENDING, f"flood_wait:{wait}", utcnow() + timedelta(seconds=wait + 2))
+                log.info("flood wait %ss on account=%s, item=%s rescheduled", wait, acc.id, item_id)
+            except PERMANENT_USER_ERRORS as exc:
+                reason = classify_error(exc)
+                self.db.finish_job_item(item_id, ItemStatus.SKIPPED, reason)
+                self.db.exclude_member(user_id, reason)
+                log.info("user=%s skipped (%s)", user_id, reason)
+            except PERMANENT_CHAT_ERRORS as exc:
+                reason = classify_error(exc)
+                self.db.finish_job_item(item_id, ItemStatus.FAILED, reason)
+                abort_error = f"Target chat error: {reason}"
+                log.error("aborting job=%s: %s", job_id, abort_error)
+                break
+            except Exception as exc:
+                reason = classify_error(exc)
+                attempts = int(item.get("attempts", 0)) + 1
+                if attempts < 3:
+                    self.db.finish_job_item(
+                        item_id, ItemStatus.PENDING, reason, utcnow() + timedelta(seconds=30 * attempts)
+                    )
+                else:
+                    self.db.finish_job_item(item_id, ItemStatus.FAILED, reason)
+                log.warning("item=%s user=%s error=%s (attempt %s)", item_id, user_id, reason, attempts)
+
+        counts = self.db.job_counts(job_id)
+        if abort_error:
+            status = JobStatus.FAILED
+        elif self.db.stop_requested:
+            status = JobStatus.STOPPED
+        elif counts.get("failed", 0) > 0 or counts.get("pending", 0) > 0:
+            status = JobStatus.PARTIAL
+        else:
+            status = JobStatus.COMPLETED
+        self.db.update_job(job_id, status, abort_error)
+        summary = {"job_id": job_id, "status": status, **counts, "error": abort_error}
+        log.info("job=%s finished: %s", job_id, summary)
+        return summary

@@ -1,0 +1,163 @@
+"""Active-member harvesting from source chats via message-history scanning."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+
+from telethon import errors
+from telethon.tl.types import PeerUser
+
+from app.account_manager import AccountPool, classify_error
+from app.config import settings
+from app.db import Database
+from app.logging_setup import get_logger
+from app.models import AccountRecord, ChatRecord, MemberRecord, utcnow
+
+log = get_logger("collector")
+MISSING = object()
+
+
+class Collector:
+    def __init__(self, db: Database, pool: AccountPool) -> None:
+        self.db = db
+        self.pool = pool
+
+    def _own_user_ids(self) -> set[int]:
+        ids: set[int] = set()
+        for client in self.pool.clients.values():
+            me = getattr(client, "_self_id", None)
+            if me:
+                ids.add(me)
+        return ids
+
+    async def collect_chat(
+        self,
+        chat: ChatRecord,
+        account: AccountRecord,
+        lookback_days: int | None = None,
+        max_messages: int | None = None,
+    ) -> dict[str, Any]:
+        client = self.pool.client(account.id)
+        if not client:
+            raise RuntimeError(f"Account {account.id} is not connected")
+        days = settings.collect_lookback_days if lookback_days is None else lookback_days
+        limit = settings.max_messages_per_chat if max_messages is None else max_messages
+        cutoff = utcnow() - timedelta(days=days)
+        own_ids = self._own_user_ids()
+
+        entity = await client.get_entity(chat.entity_id)
+        cursor = chat.scan_cursor_id
+        scanned = 0
+        new_events = 0
+        unique_users: set[int] = set()
+        sender_cache: dict[int, MemberRecord | None] = {}
+
+        log.info(
+            "collecting chat=%s (%s) account=%s cursor=%s lookback=%sd limit=%s",
+            chat.entity_id, chat.title, account.id, cursor, days, limit,
+        )
+
+        while scanned < limit:
+            min_seen: int | None = None
+            batch_count = 0
+            try:
+                async for msg in client.iter_messages(
+                    entity,
+                    min_id=cursor or None,
+                    limit=limit - scanned,
+                ):
+                    if msg.date is not None and msg.date < cutoff:
+                        break
+                    scanned += 1
+                    batch_count += 1
+                    min_seen = msg.id if min_seen is None else min(min_seen, msg.id)
+
+                    # Only real user messages count as activity; skip service/channel posts.
+                    if not msg.sender_id or msg.action is not None:
+                        continue
+                    if settings.skip_channel_posts and not isinstance(msg.from_id, PeerUser):
+                        continue
+                    uid = msg.sender_id
+                    if uid in own_ids:
+                        continue
+
+                    cached = sender_cache.get(uid, MISSING)
+                    if cached is MISSING:
+                        try:
+                            sender = await msg.get_sender()
+                            member = (
+                                MemberRecord.from_telethon(sender)
+                                if getattr(sender, "id", None) == uid
+                                else MemberRecord(user_id=uid)
+                            )
+                        except Exception:
+                            member = MemberRecord(user_id=uid)
+                        sender_cache[uid] = member
+                    else:
+                        member = cached
+
+                    if settings.skip_bots and member.is_bot:
+                        continue
+
+                    unique_users.add(uid)
+                    if self.db.record_event(
+                        user_id=uid,
+                        chat_db_id=chat.id,
+                        message_id=msg.id,
+                        message_date=msg.date or utcnow(),
+                        account_id=account.id,
+                        member=member,
+                    ):
+                        new_events += 1
+
+                    if batch_count % 500 == 0 and min_seen is not None:
+                        self.db.update_scan_cursor(chat.id, min_seen)
+
+                if min_seen is not None:
+                    self.db.update_scan_cursor(chat.id, min_seen)
+                break
+
+            except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
+                wait = int(exc.seconds)
+                if min_seen is not None:
+                    self.db.update_scan_cursor(chat.id, min_seen)
+                if wait > settings.flood_wait_max_sleep:
+                    raise RuntimeError(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
+                log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
+                await asyncio.sleep(wait + 1)
+
+        summary = {
+            "chat_id": chat.id,
+            "title": chat.title,
+            "scanned": scanned,
+            "new_events": new_events,
+            "unique_users": len(unique_users),
+            "cursor": self.db.get_chat(chat.entity_id).scan_cursor_id if self.db.get_chat(chat.entity_id) else cursor,
+        }
+        log.info("collected chat=%s: %s", chat.id, summary)
+        return summary
+
+    async def collect_all(
+        self,
+        lookback_days: int | None = None,
+        max_messages: int | None = None,
+    ) -> list[dict[str, Any]]:
+        sources = self.db.list_chats("source")
+        if not sources:
+            log.warning("no source chats registered")
+            return []
+        results: list[dict[str, Any]] = []
+        for chat in sources:
+            acc = self.pool.pick("join")
+            if not acc:
+                raise RuntimeError("No connected account available for collection")
+            try:
+                res = await self.collect_chat(chat, acc, lookback_days, max_messages)
+                results.append(res)
+            except Exception as exc:
+                reason = classify_error(exc)
+                log.error("collection failed for chat=%s: %s", chat.id, reason)
+                results.append({"chat_id": chat.id, "title": chat.title, "error": reason})
+        return results

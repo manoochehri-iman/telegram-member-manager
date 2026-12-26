@@ -1,0 +1,8 @@
+{
+  "sources": [
+    "@example_source_group",
+    "https://t.me/+AAAAAAAAAAAAAAAAAAAAAA"
+  ],
+  "target": "@example_target_group",
+  "notes": "Replace with your own groups. Public: @username or https://t.me/username; Private: https://t.me/+invite_hash"
+}

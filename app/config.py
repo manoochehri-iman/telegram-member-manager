@@ -1,0 +1,99 @@
+"""Typed application settings loaded from .env."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Telegram API
+    api_id: int = 0
+    api_hash: str = ""
+
+    # Control bot
+    bot_token: str = ""
+    admin_ids: list[int] = Field(default_factory=list)
+
+    # Safety
+    enable_real_actions: bool = False
+    owned_target_only: bool = True
+
+    # Paths
+    db_path: str = "data/state.db"
+    session_dir: str = "sessions"
+    log_dir: str = "logs"
+
+    # Collection
+    collect_lookback_days: int = 30
+    min_messages: int = 1
+    max_messages_per_chat: int = 50_000
+    max_active_per_source: int = 0
+    skip_bots: bool = True
+    skip_channel_posts: bool = True
+
+    # Rate limiting
+    join_delay_seconds: float = 25.0
+    add_delay_seconds: float = 6.0
+    per_account_add_delay_seconds: float = 12.0
+    max_adds_per_account_per_hour: int = 20
+    max_adds_per_account_per_day: int = 80
+    jitter_seconds: float = 3.0
+    peer_flood_cooldown_seconds: int = 1800
+    flood_wait_max_sleep: int = 600
+    worker_concurrency: int = 1
+
+    # Runtime
+    log_level: str = "INFO"
+
+    @field_validator("admin_ids", mode="before")
+    @classmethod
+    def _parse_admin_ids(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return [int(x.strip()) for x in value.split(",") if x.strip()]
+        return value
+
+    @property
+    def db_file(self) -> Path:
+        return self._resolve(self.db_path)
+
+    @property
+    def session_path(self) -> Path:
+        return self._resolve(self.session_dir)
+
+    @property
+    def log_path(self) -> Path:
+        return self._resolve(self.log_dir)
+
+    @staticmethod
+    def _resolve(value: str) -> Path:
+        path = Path(value)
+        return path if path.is_absolute() else ROOT / path
+
+    def validate_runtime(self, require_bot: bool = True) -> None:
+        """Fail fast when required credentials are missing."""
+        missing: list[str] = []
+        if not self.api_id or not self.api_hash:
+            missing.append("API_ID / API_HASH (https://my.telegram.org/apps)")
+        if require_bot:
+            if not self.bot_token:
+                missing.append("BOT_TOKEN (@BotFather)")
+            if not self.admin_ids:
+                missing.append("ADMIN_IDS (your Telegram numeric user ID)")
+        if missing:
+            raise RuntimeError("Missing configuration: " + "; ".join(missing))
+
+
+settings = Settings()

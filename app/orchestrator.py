@@ -1,0 +1,204 @@
+"""End-to-end pipeline orchestration and runtime job control."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Awaitable, Callable
+
+from app.account_manager import AccountPool
+from app.collector import Collector
+from app.config import settings
+from app.db import Database
+from app.joiner import Joiner, parse_chat_link
+from app.logging_setup import get_logger
+from app.migrator import Migrator
+from app.models import ChatKind, JobKind, JobStatus
+from app.rate_limiter import RateLimiter
+
+log = get_logger("orchestrator")
+
+
+def link_for_chat(username: str | None, invite_hash: str | None) -> str | None:
+    if invite_hash:
+        return f"https://t.me/+{invite_hash}"
+    if username:
+        return f"@{username}"
+    return None
+
+
+class Orchestrator:
+    def __init__(self, db: Database, pool: AccountPool, limiter: RateLimiter) -> None:
+        self.db = db
+        self.pool = pool
+        self.limiter = limiter
+        self.joiner = Joiner(db, pool, limiter)
+        self.collector = Collector(db, pool)
+        self.migrator = Migrator(db, pool, limiter)
+        self.active_task: asyncio.Task | None = None
+        self.active_job_id: int | None = None
+        self.notify: Callable[[str], Awaitable[None]] | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self.active_task is not None and not self.active_task.done()
+
+    async def _send(self, text: str) -> None:
+        log.info(text)
+        if self.notify:
+            try:
+                await self.notify(text)
+            except Exception as exc:
+                log.warning("notification failed: %s", exc)
+
+    async def add_source(self, raw_link: str, join_now: bool = True) -> str:
+        ref = parse_chat_link(raw_link)
+        entity, acc_id = (None, None)
+        if join_now:
+            entity, acc_id = await self.joiner.join(raw_link, ChatKind.SOURCE)
+        else:
+            from app.joiner import get_entity_for_ref
+            acc = self.pool.pick_any_connected()
+            if acc and ref.mode != "invite":
+                entity = await get_entity_for_ref(self.pool.client(acc.id), ref)
+        if entity is None:
+            self.db.log_event("WARNING", "source", f"registered pending source {ref.label}")
+            return f"✅ منبع ثبت شد (اتصال در اجرای بعدی): {ref.label}"
+        chat = self.db.upsert_chat(
+            entity.id,
+            title=getattr(entity, "title", "") or "",
+            username=getattr(entity, "username", None),
+            invite_hash=ref.value if ref.mode == "invite" else None,
+            kind=ChatKind.SOURCE,
+            joined_by=acc_id,
+        )
+        return f"✅ منبع اضافه شد: {chat.title or ref.label} (id={chat.entity_id})"
+
+    async def set_target(self, raw_link: str) -> str:
+        ref = parse_chat_link(raw_link)
+        entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
+        if entity is None:
+            raise RuntimeError(" couldn't resolve target group (dry-run needs a public link)")
+        self.db.clear_chat_kind("target")
+        chat = self.db.upsert_chat(
+            entity.id,
+            title=getattr(entity, "title", "") or "",
+            username=getattr(entity, "username", None),
+            invite_hash=ref.value if ref.mode == "invite" else None,
+            kind=ChatKind.TARGET,
+            joined_by=acc_id,
+        )
+        if settings.owned_target_only and settings.enable_real_actions:
+            admins = [
+                a.id for a in self.db.list_accounts()
+                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
+            ]
+            if not admins:
+                self.db.clear_kind_for_entity(chat.entity_id)
+                raise RuntimeError(
+                    "هیچ‌یک از اکانت‌ها ادمین گروه مقصد نیستند (OWNED_TARGET_ONLY=true). "
+                    "یک اکانت را ادمین کنید یا این گزینه را در .env غیرفعال نمایید."
+                )
+        return f"🎯 گروه مقصد تنظیم شد: {chat.title or ref.label} (id={chat.entity_id})"
+
+    def start(
+        self,
+        kind: JobKind,
+        created_by: int | None = None,
+        limit: int | None = None,
+        lookback_days: int | None = None,
+    ) -> int:
+        if self.is_running:
+            raise RuntimeError("یک عملیات در حال اجراست. ابتدا /status را بررسی کنید.")
+        self.db.set_flag("paused", "0")
+        self.db.set_flag("stop", "0")
+        job_id = self.db.create_job(
+            kind,
+            {"limit": limit, "lookback_days": lookback_days},
+            created_by=created_by,
+        )
+        self.active_job_id = job_id
+        self.active_task = asyncio.create_task(
+            self._execute(job_id, kind, limit=limit, lookback_days=lookback_days)
+        )
+        return job_id
+
+    async def _execute(
+        self,
+        job_id: int,
+        kind: JobKind,
+        limit: int | None = None,
+        lookback_days: int | None = None,
+    ) -> None:
+        self.db.update_job(job_id, JobStatus.RUNNING)
+        try:
+            await self._send(f"🚀 شروع عملیات #{job_id} ({kind.value})")
+
+            if kind in (JobKind.FULL, JobKind.JOIN):
+                joined = await self._join_sources()
+                await self._send(f"🔗 عضویت در منابع: {joined}")
+
+            if kind in (JobKind.FULL, JobKind.COLLECT):
+                results = await self.collector.collect_all(lookback_days=lookback_days)
+                total_new = sum(r.get("new_events", 0) for r in results)
+                errors = [f"{r['chat_id']}: {r['error']}" for r in results if "error" in r]
+                await self._send(
+                    f"📊 جمع‌آوری ممبرهای فعال: {total_new} رویداد جدید "
+                    f"| کل ممبرهای ذخیره‌شده: {self.db.member_stats()['total']}"
+                    + (f"\n⚠️ خطاها: {', '.join(errors)}" if errors else "")
+                )
+
+            if kind in (JobKind.FULL, JobKind.MIGRATE):
+                try:
+                    mig_job_id = self.migrator.create_job(limit=limit, created_by=self.active_job_id)
+                except RuntimeError as exc:
+                    await self._send(f"⏭️ مهاجرت رد شد: {exc}")
+                else:
+                    await self._send(f"📦 شروع مهاجرت job=#{mig_job_id}")
+                    summary = await self.migrator.run_job(mig_job_id)
+                    await self._send(
+                        f"✅ مهاجرت #{mig_job_id} پایان یافت: "
+                        f"اضافه‌شده={summary.get('done', 0)}، "
+                        f"ردشده={summary.get('skipped', 0)}، "
+                        f"ناموفق={summary.get('failed', 0)}، "
+                        f"وضعیت={summary.get('status')}"
+                    )
+
+            if self.db.stop_requested:
+                self.db.update_job(job_id, JobStatus.STOPPED)
+            else:
+                self.db.update_job(job_id, JobStatus.COMPLETED)
+            await self._send(f"🏁 عملیات #{job_id} به پایان رسید.")
+        except Exception as exc:
+            log.exception("pipeline job=%s failed", job_id)
+            self.db.update_job(job_id, JobStatus.FAILED, str(exc))
+            await self._send(f"❌ عملیات #{job_id} ناموفق: {exc}")
+        finally:
+            self.active_task = None
+            self.active_job_id = None
+
+    async def _join_sources(self) -> int:
+        sources = self.db.list_chats("source")
+        count = 0
+        for chat in sources:
+            link = link_for_chat(chat.username, chat.invite_hash)
+            if not link or not settings.enable_real_actions:
+                continue
+            try:
+                await self.joiner.join(link, ChatKind.SOURCE)
+                count += 1
+            except Exception as exc:
+                log.warning("join source=%s failed: %s", chat.entity_id, exc)
+        return count
+
+    def pause(self) -> None:
+        self.db.set_flag("paused", "1")
+        log.info("pause requested")
+
+    def resume(self) -> None:
+        self.db.set_flag("paused", "0")
+        log.info("resume requested")
+
+    def stop(self) -> None:
+        self.db.set_flag("stop", "1")
+        self.db.set_flag("paused", "0")
+        log.info("stop requested")

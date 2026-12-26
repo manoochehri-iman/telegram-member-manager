@@ -1,0 +1,257 @@
+"""Multi-account Telethon session pool, quota tracking and error classification."""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+from telethon import TelegramClient, errors, functions
+from telethon.errors import (
+    FloodWaitError,
+    PeerFloodError,
+    SlowModeWaitError,
+)
+from telethon.sessions import StringSession
+
+from app.config import settings
+from app.db import Database
+from app.logging_setup import get_logger
+from app.models import AccountRecord, AccountStatus, iso, utcnow
+
+log = get_logger("accounts")
+
+# Errors that mean this specific user cannot be invited at all (no retry).
+PERMANENT_USER_ERRORS = (
+    errors.UserPrivacyRestrictedError,
+    errors.UserNotMutualContactError,
+    errors.InputUserDeactivatedError,
+    errors.UserIdInvalidError,
+    errors.UserIsBlockedError,
+    errors.UserChannelsTooMuchError,
+    errors.UserKickedError,
+)
+
+# Errors that mean the target chat cannot accept invites (job-level failure).
+PERMANENT_CHAT_ERRORS = (
+    errors.ChatAdminRequiredError,
+    errors.ChannelInvalidError,
+    errors.ChannelPrivateError,
+    errors.ChannelTooBigError,
+    errors.ChannelTooLargeError,
+    errors.ChatTooBigError,
+    errors.ChatRestrictedError,
+    errors.PeerIdInvalidError,
+)
+
+
+class AccountPool:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.clients: dict[int, TelegramClient] = {}
+        self._rr = itertools.cycle([])
+        self.lock = asyncio.Lock()
+
+    def _session_for(self, acc: AccountRecord):
+        settings.session_path.mkdir(parents=True, exist_ok=True)
+        if acc.session_string:
+            return StringSession(acc.session_string)
+        return str(settings.session_path / acc.session_name)
+
+    async def connect_account(self, acc: AccountRecord) -> TelegramClient | None:
+        if acc.id in self.clients and self.clients[acc.id].is_connected():
+            return self.clients[acc.id]
+        client = TelegramClient(
+            self._session_for(acc),
+            settings.api_id,
+            settings.api_hash,
+            flood_sleep_threshold=0,  # handle FloodWait ourselves for full control
+            connection_retries=3,
+            retry_delay=2,
+            auto_reconnect=True,
+        )
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                log.warning("account=%s (%s) is NOT authorized; run login first", acc.id, acc.phone)
+                self.db.set_account_status(acc.id, AccountStatus.DISCONNECTED)
+                await client.disconnect()
+                return None
+            me = await client.get_me()
+            self.clients[acc.id] = client
+            self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
+            log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
+            return client
+        except Exception as exc:
+            log.error("account=%s failed to connect: %s", acc.id, exc)
+            self.db.set_account_status(acc.id, AccountStatus.ERROR)
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            return None
+
+    async def load_all(self) -> int:
+        accounts = self.db.list_accounts()
+        results = await asyncio.gather(*(self.connect_account(a) for a in accounts))
+        active = [a.id for a, c in zip(accounts, results) if c]
+        self._rr = itertools.cycle(active)
+        log.info("loaded %s/%s accounts", len(active), len(accounts))
+        return len(active)
+
+    def client(self, account_id: int) -> TelegramClient | None:
+        client = self.clients.get(account_id)
+        return client if client and client.is_connected() else None
+
+    def _eligible(self, action: str = "add") -> list[AccountRecord]:
+        now = utcnow()
+        out: list[AccountRecord] = []
+        for acc in self.db.list_accounts():
+            if acc.status != AccountStatus.ACTIVE or not self.client(acc.id):
+                continue
+            flood_until = None
+            if acc.flood_until:
+                try:
+                    from app.models import parse_dt
+                    flood_until = parse_dt(acc.flood_until)
+                except ValueError:
+                    flood_until = None
+            if flood_until and flood_until > now:
+                continue
+            if action == "add":
+                if acc.adds_last_hour >= settings.max_adds_per_account_per_hour:
+                    continue
+                if acc.adds_today >= settings.max_adds_per_account_per_day:
+                    continue
+            out.append(acc)
+        return out
+
+    def pick(self, action: str = "add", exclude: int | None = None) -> AccountRecord | None:
+        candidates = self._eligible(action)
+        if exclude is not None:
+            candidates = [c for c in candidates if c.id != exclude]
+        if not candidates:
+            return None
+        ids = {c.id for c in candidates}
+        for _ in range(len(ids) * 2 + 1):
+            chosen_id = next(self._rr)
+            if chosen_id in ids:
+                return next(c for c in candidates if c.id == chosen_id)
+        return candidates[0]
+
+    def pick_any_connected(self) -> AccountRecord | None:
+        for acc in self.db.list_accounts():
+            if self.client(acc.id):
+                return acc
+        return None
+
+    def mark_flood(self, account_id: int, seconds: int, peer_flood: bool = False) -> None:
+        if peer_flood:
+            seconds = max(seconds, settings.peer_flood_cooldown_seconds)
+        until = utcnow() + timedelta(seconds=seconds)
+        self.db.set_account_flood(account_id, until, AccountStatus.COOLDOWN)
+        log.warning(
+            "account=%s cooldown until %s (%ss, peer_flood=%s)",
+            account_id, iso(until), seconds, peer_flood,
+        )
+
+    def note_action(self, account_id: int, is_add: bool = False) -> None:
+        self.db.record_account_use(account_id, is_add=is_add)
+
+    async def check_admin(self, account_id: int, entity: Any) -> bool:
+        client = self.client(account_id)
+        if not client:
+            return False
+        try:
+            result = await client(functions.channels.GetParticipantRequest(
+                channel=entity, participant="me"
+            ))
+            cls_name = type(result.participant).__name__
+            return cls_name in ("ChannelParticipantCreator", "ChannelParticipantAdmin")
+        except (errors.UserNotParticipantError, errors.ChannelInvalidError):
+            return False
+        except Exception:
+            # Basic (non-supergroup) chats: successful participant listing implies membership.
+            try:
+                await client.get_participants(entity, limit=1)
+                return True
+            except Exception as exc:
+                log.debug("admin-check account=%s failed: %s", account_id, exc)
+                return False
+
+    # ── Interactive login / session import-export ───────────────────
+    async def login(self, phone: str, session_string: str | None = None) -> AccountRecord:
+        phone = self.db._normalize_phone(phone)
+        existing = self.db.get_account_by_phone(phone)
+        session_name = existing.session_name if existing else phone.lstrip("+").replace(" ", "_")
+        settings.session_path.mkdir(parents=True, exist_ok=True)
+        session = StringSession(session_string) if session_string else str(settings.session_path / session_name)
+        client = TelegramClient(session, settings.api_id, settings.api_hash, flood_sleep_threshold=0)
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                await client.start(phone=phone)
+            me = await client.get_me()
+            real_phone = getattr(me, "phone", None) or phone
+            real_phone = self.db._normalize_phone(real_phone)
+            export = None
+            if isinstance(client.session, StringSession):
+                export = client.session.save()
+            acc = self.db.add_account(real_phone, session_name, export)
+            self.clients[acc.id] = client
+            self._rr = itertools.cycle(list(self.clients))
+            log.info("logged in account=%s phone=%s", acc.id, real_phone)
+            return acc
+        finally:
+            # Keep the client connected for the running process; disconnect handled on shutdown.
+            pass
+
+    async def export_session_string(self, account_id: int) -> str | None:
+        client = self.client(account_id)
+        acc = self.db.get_account(account_id)
+        if not client or not acc:
+            return None
+        if acc.session_string:
+            return acc.session_string
+        session = StringSession()
+        old = client.session
+        session.auth_key = old.auth_key
+        session.dc_id = old.dc_id
+        session.server_address = old.server_address
+        session.port = old.port
+        result = session.save()
+        self.db.set_session_string(account_id, result)
+        return result
+
+    async def close(self) -> None:
+        for client in self.clients.values():
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        self.clients.clear()
+
+
+def classify_error(exc: Exception) -> str:
+    """Return a short stable reason code for any Telethon RPC error."""
+    if isinstance(exc, FloodWaitError):
+        return f"flood_wait:{exc.seconds}"
+    if isinstance(exc, SlowModeWaitError):
+        return f"slow_mode:{exc.seconds}"
+    if isinstance(exc, PeerFloodError):
+        return "peer_flood"
+    for cls in PERMANENT_USER_ERRORS:
+        if isinstance(exc, cls):
+            return type(exc).__name__
+    for cls in PERMANENT_CHAT_ERRORS:
+        if isinstance(exc, cls):
+            return type(exc).__name__
+    if isinstance(exc, errors.InviteHashExpiredError):
+        return "invite_hash_expired"
+    if isinstance(exc, errors.InviteHashInvalidError):
+        return "invite_hash_invalid"
+    if isinstance(exc, errors.UserAlreadyParticipantError):
+        return "already_participant"
+    return type(exc).__name__
