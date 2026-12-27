@@ -10,6 +10,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 
+PLACEHOLDER_API_ID = 123456
+PLACEHOLDER_API_HASH = "0123456789abcdef0123456789abcdef"
+PLACEHOLDER_BOT_TOKEN_PREFIX = "123456789:AAF"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -87,13 +91,27 @@ class Settings(BaseSettings):
         path = Path(value)
         return path if path.is_absolute() else ROOT / path
 
+    @property
+    def api_credentials_ok(self) -> bool:
+        """True only for real-looking API credentials, not .env.example placeholders."""
+        return (
+            self.api_id > 0
+            and self.api_id != PLACEHOLDER_API_ID
+            and len(self.api_hash) == 32
+            and self.api_hash != PLACEHOLDER_API_HASH
+        )
+
+    @property
+    def bot_token_ok(self) -> bool:
+        return bool(self.bot_token) and not self.bot_token.startswith(PLACEHOLDER_BOT_TOKEN_PREFIX)
+
     def validate_runtime(self, require_bot: bool = True) -> None:
-        """Fail fast when required credentials are missing."""
+        """Fail fast when required credentials are missing or still placeholders."""
         missing: list[str] = []
-        if not self.api_id or not self.api_hash:
-            missing.append("API_ID / API_HASH (https://my.telegram.org/apps)")
+        if not self.api_credentials_ok:
+            missing.append("real API_ID / API_HASH (https://my.telegram.org/apps -> Development Tools)")
         if require_bot:
-            if not self.bot_token:
+            if not self.bot_token_ok:
                 missing.append("BOT_TOKEN (@BotFather)")
             if not self.admin_ids:
                 missing.append("ADMIN_IDS (your Telegram numeric user ID)")

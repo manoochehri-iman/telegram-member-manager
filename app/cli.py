@@ -144,8 +144,8 @@ async def run_async(args: argparse.Namespace) -> int:
         return 0
 
     if args.cmd == "check":
-        print("API_ID/API_HASH:", "OK" if settings.api_id and settings.api_hash else "MISSING")
-        print("BOT_TOKEN:", "OK" if settings.bot_token else "MISSING")
+        print("API_ID/API_HASH:", "OK" if settings.api_credentials_ok else "MISSING OR PLACEHOLDER (https://my.telegram.org/apps -> Development Tools)")
+        print("BOT_TOKEN:", "OK" if settings.bot_token_ok else "MISSING OR PLACEHOLDER")
         print("ADMIN_IDS:", settings.admin_ids or "MISSING")
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         print("online accounts:", len(rt.pool.clients))

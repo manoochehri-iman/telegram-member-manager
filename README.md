@@ -42,7 +42,7 @@ A Python-based control panel for managing and analyzing Telegram group members u
 ## Setup
 
 ### 1) Prerequisites
-- **API_ID / API_HASH**: create an app at <https://my.telegram.org/apps>.
+- **API_ID / API_HASH**: sign in at <https://my.telegram.org> (this is *Telegram Core*, not Telegram Web), open **Development Tools** (formerly "API development tools") and create an app; copy `App api_id` and `App api_hash`.
 - **BOT_TOKEN**: create a bot via `@BotFather`.
 - **ADMIN_IDS**: your numeric Telegram user ID (e.g. from `@userinfobot`).
 - Phone numbers for the user accounts you want to connect.
