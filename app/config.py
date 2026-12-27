@@ -62,8 +62,12 @@ class Settings(BaseSettings):
     @field_validator("admin_ids", mode="before")
     @classmethod
     def _parse_admin_ids(cls, value: Any) -> Any:
+        if value is None or value == "":
+            return []
+        if isinstance(value, int):
+            return [value]
         if isinstance(value, str):
-            return [int(x.strip()) for x in value.split(",") if x.strip()]
+            return [int(x.strip()) for x in value.replace(";", ",").split(",") if x.strip()]
         return value
 
     @property
