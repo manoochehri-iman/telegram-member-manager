@@ -153,8 +153,15 @@ async def run_async(args: argparse.Namespace) -> int:
         print("target:", target.title if target else "NOT SET")
         if target:
             for a in rt.db.list_accounts():
-                if rt.pool.client(a.id):
-                    print(f"  admin check account={a.id}:", await rt.pool.check_admin(a.id, await rt.pool.client(a.id).get_entity(target.entity_id)))
+                client = rt.pool.client(a.id)
+                if not client:
+                    continue
+                try:
+                    entity = await client.get_entity(target.entity_id)
+                except ValueError:
+                    await client.get_dialogs(limit=None)
+                    entity = await client.get_entity(target.entity_id)
+                print(f"  admin check account={a.id}:", await rt.pool.check_admin(a.id, entity))
         return 0
 
     return 0

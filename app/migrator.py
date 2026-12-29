@@ -161,14 +161,15 @@ class Migrator:
                 except ValueError:
                     await client.get_dialogs(limit=None)
                     entity = await client.get_entity(target_id)
+                # Both request types require resolved InputUser objects with access_hash,
+                # not bare integer IDs (which fail when the entity cache is empty).
+                input_user = await _resolve_input_user(client, user_id)
                 if isinstance(entity, Channel):
                     await client(functions.channels.InviteToChannelRequest(
-                        channel=entity, users=[user_id]
+                        channel=entity, users=[input_user]
                     ))
                 else:
-                    # AddChatUserRequest needs an integer chat_id and an InputUser
-                    # carrying access_hash (not a bare int) for basic groups.
-                    input_user = await _resolve_input_user(client, user_id)
+                    # AddChatUserRequest also requires an integer chat_id for basic groups.
                     await client(functions.messages.AddChatUserRequest(
                         chat_id=int(entity.id), user_id=input_user, fwd_limit=0
                     ))

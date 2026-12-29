@@ -192,6 +192,14 @@ class Orchestrator:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
                 if entity is not None:
                     if pending["kind"] == ChatKind.TARGET:
+                        if settings.owned_target_only and settings.enable_real_actions:
+                            admins = [
+                                a.id for a in self.db.list_accounts()
+                                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
+                            ]
+                            if not admins:
+                                log.warning("pending target %s rejected: no connected account is admin", entity.id)
+                                continue
                         self.db.clear_chat_kind("target")
                         with self.db.connect() as conn:
                             conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))

@@ -186,6 +186,42 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved.user_id, 30)
         self.assertEqual(resolved.access_hash, 4242)
 
+    async def test_migrator_resolves_input_user_for_channel_targets(self):
+        from telethon.tl.types import Channel, ChatPhotoEmpty, InputUser
+
+        self.db.record_event(31, self.chat.id, 11, datetime.now(timezone.utc), self.acc.id,
+                             MemberRecord(user_id=31, first_name="U"))
+        channel = Channel(
+            id=-100999, title="Target", photo=ChatPhotoEmpty(),
+            date=datetime.now(timezone.utc), access_hash=77,
+        )
+
+        class Client:
+            async def get_input_entity(self, user_id):
+                raise ValueError("empty entity cache")
+
+            async def get_entity(self, entity_id):
+                return channel
+
+            def is_connected(self):
+                return True
+
+            async def __call__(self, request):
+                self.last_request = request
+                if hasattr(request, "id"):  # users.getUsers
+                    return [SimpleNamespace(id=request.id[0].user_id, access_hash=4242)]
+                return SimpleNamespace()
+
+        client = Client()
+        self.pool.clients[self.acc.id] = client
+        mig = Migrator(self.db, self.pool, self.limiter)
+        with patch.object(settings, "enable_real_actions", True):
+            job_id = mig.create_job(resume_existing=False)
+            res = await mig.run_job(job_id)
+        self.assertEqual(res["done"], 1)
+        self.assertIsInstance(client.last_request.users[0], InputUser)
+        self.assertEqual(client.last_request.users[0].access_hash, 4242)
+
     async def test_migrator_uses_integer_chat_id_and_stops_failed_items(self):
         self.db.record_event(30, self.chat.id, 10, datetime.now(timezone.utc), self.acc.id,
                              MemberRecord(user_id=30, first_name="U"))
