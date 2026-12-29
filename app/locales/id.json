@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Tugas migrasi=#{id} dimulai",
   "orch_migrate_done": "✅ Migrasi #{id} selesai: ditambah={done}, dilewati={skipped}, gagal={failed}, status={status}",
   "orch_job_finished": "🏁 Operasi #{id} selesai.",
-  "orch_job_failed": "❌ Operasi #{id} gagal: {error}"
+  "orch_job_failed": "❌ Operasi #{id} gagal: {error}",
+  "mode_title": "⚙️ Mode: {mode}",
+  "mode_on_ask": "Aktifkan mode LIVE? Penggabungan dan penambahan anggota sungguhan akan diizinkan. Anda dapat kembali ke DRY-RUN kapan saja dengan /mode off.",
+  "mode_on_ok": "🟢 Mode LIVE aktif. Tindakan nyata diizinkan.",
+  "mode_off_ok": "🔒 Mode DRY-RUN aktif. Tidak ada penggabungan atau penambahan anggota sungguhan yang dilakukan.",
+  "mode_usage": "Gunakan /mode on, /mode off, atau tombol di /setup untuk mengganti mode.",
+  "btn_live_on": "🟢 Aktifkan LIVE",
+  "btn_live_off": "🔒 Kembali ke DRY-RUN"
 }

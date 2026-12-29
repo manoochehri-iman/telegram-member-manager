@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Siirtotehtävä=#{id} aloitettu",
   "orch_migrate_done": "✅ Siirto #{id} valmis: lisätty={done}, ohitettu={skipped}, epäonnistunut={failed}, tila={status}",
   "orch_job_finished": "🏁 Toiminto #{id} valmis.",
-  "orch_job_failed": "❌ Toiminto #{id} epäonnistui: {error}"
+  "orch_job_failed": "❌ Toiminto #{id} epäonnistui: {error}",
+  "mode_title": "⚙️ Tila: {mode}",
+  "mode_on_ask": "Otetaanko LIVE-tila käyttöön? Todelliset liittymiset ja jäsenten lisäykset sallitaan. Voit palata DRY-RUN-tilaan milloin tahansa komennolla /mode off.",
+  "mode_on_ok": "🟢 LIVE-tila käytössä. Todelliset toiminnot ovat sallittuja.",
+  "mode_off_ok": "🔒 DRY-RUN-tila käytössä. Todellisia liittymisiä tai lisäyksiä ei tehdä.",
+  "mode_usage": "Vaihda tila komennoilla /mode on, /mode off tai /setup-painikkeilla.",
+  "btn_live_on": "🟢 Ota LIVE käyttöön",
+  "btn_live_off": "🔒 Palaa DRY-RUN-tilaan"
 }

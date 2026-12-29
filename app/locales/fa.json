@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 شروع مهاجرت job=#{id}",
   "orch_migrate_done": "✅ مهاجرت #{id} پایان یافت: اضافه={done}، رد={skipped}، ناموفق={failed}، وضعیت={status}",
   "orch_job_finished": "🏁 عملیات #{id} به پایان رسید.",
-  "orch_job_failed": "❌ عملیات #{id} ناموفق: {error}"
+  "orch_job_failed": "❌ عملیات #{id} ناموفق: {error}",
+  "mode_title": "⚙️ حالت: {mode}",
+  "mode_on_ask": "حالت LIVE فعال شود؟ عضویت و اضافه‌کردن واقعی مجاز خواهد بود. هر وقت خواستید با /mode off به DRY-RUN برمی‌گردید.",
+  "mode_on_ok": "🟢 حالت LIVE فعال شد. اقدامات واقعی مجاز است.",
+  "mode_off_ok": "🔒 حالت DRY-RUN فعال شد. هیچ عضویت یا اضافه‌کردن واقعی انجام نخواهد شد.",
+  "mode_usage": "برای تغییر حالت از /mode on، /mode off یا دکمه‌های /setup استفاده کنید.",
+  "btn_live_on": "🟢 فعال‌سازی LIVE",
+  "btn_live_off": "🔒 بازگشت به DRY-RUN"
 }

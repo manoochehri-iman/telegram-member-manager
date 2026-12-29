@@ -102,6 +102,7 @@ Pipeline: **join sources → collect active members → migrate to target**. Sta
 | `/pause`, `/resume`, `/stop` | Control a running job |
 | `/accounts`, `/sources`, `/target` | Inspect state |
 | `/lang <code>` | Change bot language (saved per admin) |
+| `/mode [on\|off]` | Switch LIVE / DRY-RUN at runtime (`on` asks for confirmation; hidden from the `/` menu) |
 
 Only `ADMIN_IDS` can control the bot. The `/` autocomplete menu is English (14 commands); replies and buttons follow the chosen language.
 
@@ -117,6 +118,7 @@ python -m app.cli set-target <ref>                             # set target
 python -m app.cli collect [--days N] [--wait]                  # collect
 python -m app.cli migrate [--limit N] [--wait]                 # migrate
 python -m app.cli run [--limit N] [--wait]                     # full pipeline
+python -m app.cli mode [on|off|status]                         # LIVE / DRY-RUN toggle
 python -m app.cli status | check | reset-db --yes | bot        # ops
 ```
 
@@ -142,7 +144,8 @@ See `.env.example` for the full list (scan caps, jitter, `PeerFlood` cooldown, `
 
 ## Safety and persistence
 
-- **DRY-RUN by default:** no joins, no additions. Private invite links stay *pending* until live mode is enabled; pending targets are resolved automatically afterwards.
+- **DRY-RUN by default:** fresh installs start with no joins and no additions. Private invite links stay *pending* until live mode is enabled; pending targets are resolved automatically afterwards.
+- **User-controlled mode switch:** `/mode on` (with confirmation), `/mode off`, the LIVE button in `/setup`, or `python -m app.cli mode on|off` toggles real actions for the running process and persists to `.env` immediately — no restart or manual file editing needed. Turning it off is always immediate.
 - **Ownership check:** with `OWNED_TARGET_ONLY=true` (default), migration requires at least one connected account to administer the target.
 - **Anti-flood:** global and per-account delays with jitter, hourly/daily quotas, `FloodWait` handling, `PeerFlood` cooldowns with handoff between accounts, and permanent skips for privacy-restricted/deactivated users.
 - **Resumable:** SQLite in WAL mode stores accounts, chats, members, jobs, and job items. Interrupted migrations resume on the next `/migrate` or `/run`; `pause`/`resume`/`stop` survive restarts.
@@ -150,7 +153,7 @@ See `.env.example` for the full list (scan caps, jitter, `PeerFlood` cooldown, `
 
 ## Languages
 
-29 complete catalogs in `app/locales/` (124 keys each) cover the installer, wizard, bot replies/buttons, and errors: `en`, `fa`, `ar`, `tr`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `uk`, `hi`, `ur`, `bn`, `id`, `ms`, `th`, `vi`, `zh`, `ja`, `ko`, `sw`, `he`, `el`, `hy`, `fi`, `da`, `no`. Dutch, French, and German include Belgium/Switzerland labels. Russian is intentionally excluded.
+29 complete catalogs in `app/locales/` (131 keys each) cover the installer, wizard, bot replies/buttons, and errors: `en`, `fa`, `ar`, `tr`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `uk`, `hi`, `ur`, `bn`, `id`, `ms`, `th`, `vi`, `zh`, `ja`, `ko`, `sw`, `he`, `el`, `hy`, `fi`, `da`, `no`. Dutch, French, and German include Belgium/Switzerland labels. Russian is intentionally excluded.
 
 Bot `/start` defaults to Persian (`fa`); switch with `/lang <code>` or the 🌐 button in `/setup`. Verify catalogs with `python -m app.i18n check`.
 
@@ -161,10 +164,10 @@ Generated Mermaid sources are committed under `docs/`: `module_graph.mmd`, `flow
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v    # 38 tests
+python -m unittest discover -s tests -v    # 42 tests
 ```
 
-Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `install.bat`, `install.sh`, `run.bat`.
+Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `install.bat`, `install.sh`, `run.bat`.
 
 **One process per session file:** don't run the bot and a CLI command against the same Telethon `.session` at the same time; stop the bot first or the session DB may report `database is locked`.
 

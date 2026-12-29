@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 माइग्रेशन कार्य=#{id} शुरू हुआ",
   "orch_migrate_done": "✅ माइग्रेशन #{id} पूरा: जोड़े={done}, छोड़े={skipped}, विफल={failed}, स्थिति={status}",
   "orch_job_finished": "🏁 कार्य #{id} पूरा हुआ।",
-  "orch_job_failed": "❌ कार्य #{id} विफल: {error}"
+  "orch_job_failed": "❌ कार्य #{id} विफल: {error}",
+  "mode_title": "⚙️ मोड: {mode}",
+  "mode_on_ask": "LIVE मोड चालू करें? वास्तविक जुड़ाव और सदस्य जोड़ने की अनुमति मिलेगी। आप कभी भी /mode off से DRY-RUN पर लौट सकते हैं।",
+  "mode_on_ok": "🟢 LIVE मोड चालू है। वास्तविक कार्यों की अनुमति है।",
+  "mode_off_ok": "🔒 DRY-RUN मोड चालू है। कोई वास्तविक जुड़ाव या सदस्य जोड़ा नहीं जाएगा।",
+  "mode_usage": "मोड बदलने के लिए /mode on, /mode off या /setup के बटन का उपयोग करें।",
+  "btn_live_on": "🟢 LIVE चालू करें",
+  "btn_live_off": "🔒 DRY-RUN पर लौटें"
 }

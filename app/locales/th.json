@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 เริ่มงานย้ายสมาชิก=#{id}",
   "orch_migrate_done": "✅ ย้ายสมาชิก #{id} เสร็จแล้ว: เพิ่ม={done}, ข้าม={skipped}, ล้มเหลว={failed}, สถานะ={status}",
   "orch_job_finished": "🏁 งาน #{id} เสร็จแล้ว",
-  "orch_job_failed": "❌ งาน #{id} ล้มเหลว: {error}"
+  "orch_job_failed": "❌ งาน #{id} ล้มเหลว: {error}",
+  "mode_title": "⚙️ โหมด: {mode}",
+  "mode_on_ask": "เปิดโหมด LIVE หรือไม่? จะอนุญาตให้เข้าร่วมและเพิ่มสมาชิกจริงได้ คุณสามารถกลับไป DRY-RUN ได้ทุกเมื่อด้วย /mode off",
+  "mode_on_ok": "🟢 เปิดโหมด LIVE แล้ว อนุญาตให้ทำรายการจริงได้",
+  "mode_off_ok": "🔒 เปิดโหมด DRY-RUN แล้ว จะไม่มีการเข้าร่วมหรือเพิ่มสมาชิกจริง",
+  "mode_usage": "ใช้ /mode on, /mode off หรือปุ่มใน /setup เพื่อสลับโหมด",
+  "btn_live_on": "🟢 เปิด LIVE",
+  "btn_live_off": "🔒 กลับไป DRY-RUN"
 }

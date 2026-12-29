@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Kazi ya uhamisho=#{id} imeanza",
   "orch_migrate_done": "✅ Uhamisho #{id} umekamilika: waliongezwa={done}, waliokwepwa={skipped}, walioshindwa={failed}, hali={status}",
   "orch_job_finished": "🏁 Kazi #{id} imekamilika.",
-  "orch_job_failed": "❌ Kazi #{id} imeshindwa: {error}"
+  "orch_job_failed": "❌ Kazi #{id} imeshindwa: {error}",
+  "mode_title": "⚙️ Hali: {mode}",
+  "mode_on_ask": "Washa hali ya LIVE? Jiunge na kuongeza wanachama halisi kutaruhusiwa. Unaweza kurudi DRY-RUN wakati wowote kwa /mode off.",
+  "mode_on_ok": "🟢 Hali ya LIVE imewashwa. Vitendo halisi vinaruhusiwa.",
+  "mode_off_ok": "🔒 Hali ya DRY-RUN imewashwa. Hakuna kujiunga au kuongeza wanachama halisi kitakachofanywa.",
+  "mode_usage": "Tumia /mode on, /mode off au vitufe katika /setup kubadilisha hali.",
+  "btn_live_on": "🟢 Washa LIVE",
+  "btn_live_off": "🔒 Rudi DRY-RUN"
 }

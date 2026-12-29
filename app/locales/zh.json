@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 迁移任务=#{id} 已开始",
   "orch_migrate_done": "✅ 迁移 #{id} 完成：已添加={done}，跳过={skipped}，失败={failed}，状态={status}",
   "orch_job_finished": "🏁 任务 #{id} 已完成。",
-  "orch_job_failed": "❌ 任务 #{id} 失败：{error}"
+  "orch_job_failed": "❌ 任务 #{id} 失败：{error}",
+  "mode_title": "⚙️ 模式：{mode}",
+  "mode_on_ask": "启用 LIVE 模式？将允许真实加入和添加成员。您可以随时用 /mode off 切回 DRY-RUN。",
+  "mode_on_ok": "🟢 LIVE 模式已启用，允许真实操作。",
+  "mode_off_ok": "🔒 DRY-RUN 模式已启用，不会执行真实加入或添加。",
+  "mode_usage": "使用 /mode on、/mode off 或 /setup 中的按钮切换模式。",
+  "btn_live_on": "🟢 启用 LIVE",
+  "btn_live_off": "🔒 切回 DRY-RUN"
 }

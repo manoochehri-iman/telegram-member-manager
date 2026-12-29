@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 بدأت مهمة الترحيل=#{id}",
   "orch_migrate_done": "✅ انتهى الترحيل #{id}: أُضيف={done}، تخطّي={skipped}، فشل={failed}، الحالة={status}",
   "orch_job_finished": "🏁 انتهت العملية #{id}.",
-  "orch_job_failed": "❌ فشلت العملية #{id}: {error}"
+  "orch_job_failed": "❌ فشلت العملية #{id}: {error}",
+  "mode_title": "⚙️ الوضع: {mode}",
+  "mode_on_ask": "تفعيل الوضع الفعلي (LIVE)؟ سيُسمح بالانضمام وإضافة الأعضاء فعلياً. يمكنك العودة إلى DRY-RUN في أي وقت عبر /mode off.",
+  "mode_on_ok": "🟢 تم تفعيل الوضع الفعلي. الإجراءات الحقيقية مسموحة الآن.",
+  "mode_off_ok": "🔒 تم تفعيل وضع DRY-RUN. لن يتم أي انضمام أو إضافة حقيقية.",
+  "mode_usage": "استخدم /mode on أو /mode off أو أزرار /setup لتغيير الوضع.",
+  "btn_live_on": "🟢 تفعيل LIVE",
+  "btn_live_off": "🔒 العودة إلى DRY-RUN"
 }

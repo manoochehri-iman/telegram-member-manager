@@ -51,6 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
     setup = sub.add_parser("setup", help="Guided first-run setup wizard")
     setup.add_argument("--lang", choices=sorted(LANG_CODES), default=None, help="Wizard language code")
 
+    mode = sub.add_parser("mode", help="Show or switch LIVE / DRY-RUN")
+    mode.add_argument("state", nargs="?", choices=["on", "off", "status"], default="status")
+
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
@@ -91,7 +94,17 @@ async def run_async(args: argparse.Namespace) -> int:
         lang = args.lang or normalize_lang(os.environ.get("LANG", ""), default="en")
         return await run_setup(lang=lang)
 
-    if args.cmd not in ("reset-db", "bot") and (args.cmd != "check" or settings.api_credentials_ok):
+    if args.cmd == "mode":
+        from app.safety import set_live_mode
+
+        if args.state == "on":
+            set_live_mode(True)
+        elif args.state == "off":
+            set_live_mode(False)
+        print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
+        return 0
+
+    if args.cmd not in ("reset-db", "bot", "mode") and (args.cmd != "check" or settings.api_credentials_ok):
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:
