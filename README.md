@@ -40,6 +40,16 @@ No system Python, PATH edits, or administrator rights are needed.
 ./install.sh          # prompts for a language
 ```
 
+### Windows standalone `.exe` (double-click, no Python or ZIP extraction)
+
+Build once with `python tools/build_exe.py` → `dist/MemberManager.exe` (≈8 MB). Copy only that `.exe` to any folder and double-click it:
+
+1. It extracts the public application files into a `MemberManager\` folder next to the `.exe` (never overwriting your `.env`, sessions, or database).
+2. On first run it launches `install.bat`: choose a language, then `uv` (SHA-256 verified) installs a private Python 3.12 and the wizard guides you through Telegram credentials. Internet is needed only for this first bootstrap.
+3. Later runs start the bot directly.
+
+No credentials, `.env`, sessions, or chat data are embedded in the binary. The build script audits the exact payload and refuses to compile if anything resembling a real secret is found. Antivirus tools may flag unsigned PyInstaller binaries; building locally from source avoids trusting a third-party release.
+
 ### Finish in Telegram
 
 The wizard collects `API_ID`/`API_HASH`, `BOT_TOKEN`, `ADMIN_IDS`, your local login code, and optional source/target groups. Every value is validated in place and written only to local `.env`; secrets are masked while typing and never echoed back. **DRY-RUN is enforced throughout setup** — it ends with a read-only collection preview.
@@ -164,10 +174,11 @@ Generated Mermaid sources are committed under `docs/`: `module_graph.mmd`, `flow
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v    # 42 tests
+python -m unittest discover -s tests -v    # 46 tests
+python tools/build_exe.py                  # build dist/MemberManager.exe (needs pyinstaller==6.22.3)
 ```
 
-Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `install.bat`, `install.sh`, `run.bat`.
+Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `install.bat`, `install.sh`, `run.bat`.
 
 **One process per session file:** don't run the bot and a CLI command against the same Telethon `.session` at the same time; stop the bot first or the session DB may report `database is locked`.
 
