@@ -29,6 +29,7 @@ class FakeClient:
         self.add_error = add_error
         self.added = []
         self.calls = 0
+        self.last_request = None
 
     def is_connected(self):
         return True
@@ -37,6 +38,7 @@ class FakeClient:
         return SimpleNamespace(id=entity_id, title="Fake Chat", username="fakechat")
 
     async def __call__(self, request):
+        self.last_request = request
         self.calls += 1
         if self.add_error:
             raise self.add_error
@@ -171,6 +173,24 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             res2 = await mig.run_job(job_id2)
             self.assertEqual(res2["status"], "failed")
             self.assertIn("ChatAdminRequiredError", res2["error"])
+
+    async def test_migrator_uses_integer_chat_id_and_stops_failed_items(self):
+        self.db.record_event(30, self.chat.id, 10, datetime.now(timezone.utc), self.acc.id,
+                             MemberRecord(user_id=30, first_name="U"))
+        client = FakeClient()
+        self.pool.clients[self.acc.id] = client
+        mig = Migrator(self.db, self.pool, self.limiter)
+        with patch.object(settings, "enable_real_actions", True):
+            job_id = mig.create_job(resume_existing=False)
+            res = await mig.run_job(job_id)
+        self.assertEqual(res["done"], 1)
+        self.assertIsInstance(client.last_request.chat_id, int)
+
+        # Terminal 'failed' items must never be picked again by the worker.
+        item = self.db.next_job_item(job_id, datetime.now(timezone.utc))
+        if item:
+            self.db.finish_job_item(item["id"], "failed", "boom")
+        self.assertIsNone(self.db.next_job_item(job_id, datetime.now(timezone.utc)))
 
     async def test_pending_source_in_dry_run(self):
         orch = Orchestrator(self.db, self.pool, self.limiter)

@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any
 
 from telethon import errors, functions
+from telethon.tl.types import Channel
 
 from app.account_manager import PERMANENT_CHAT_ERRORS, PERMANENT_USER_ERRORS, AccountPool, classify_error
 from app.config import settings
@@ -137,10 +138,20 @@ class Migrator:
                 client = self.pool.client(acc.id)
                 if not client:
                     raise RuntimeError("Account disconnected")
-                entity = await client.get_entity(target_id)
-                await client(functions.messages.AddChatUserRequest(
-                    chat_id=entity, user_id=user_id, fwd_limit=0
-                ))
+                try:
+                    entity = await client.get_entity(target_id)
+                except ValueError:
+                    await client.get_dialogs(limit=None)
+                    entity = await client.get_entity(target_id)
+                if isinstance(entity, Channel):
+                    await client(functions.channels.InviteToChannelRequest(
+                        channel=entity, users=[user_id]
+                    ))
+                else:
+                    # AddChatUserRequest requires an integer chat_id for basic groups.
+                    await client(functions.messages.AddChatUserRequest(
+                        chat_id=int(entity.id), user_id=user_id, fwd_limit=0
+                    ))
                 self.db.finish_job_item(item_id, ItemStatus.DONE)
                 self.pool.note_action(acc.id, is_add=True)
                 self.db.log_event("INFO", "migrate", f"added user={user_id} via account={acc.id}", {"job": job_id})

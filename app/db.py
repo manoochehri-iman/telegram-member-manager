@@ -528,7 +528,7 @@ class Database:
     def next_job_item(self, job_id: int, now: datetime) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(
-                "SELECT * FROM job_items WHERE job_id=? AND status IN ('pending','failed') "
+                "SELECT * FROM job_items WHERE job_id=? AND status='pending' "
                 "AND (available_at IS NULL OR available_at <= ?) ORDER BY id LIMIT 1",
                 (job_id, iso(now)),
             ).fetchone()
