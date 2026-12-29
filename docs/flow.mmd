@@ -1,0 +1,15 @@
+flowchart TD
+    U["Admin (Telegram /setup or CLI)"] -->|credentials| W["Guided Setup Wizard / .env"]
+    W -->|login code entered locally| A["AccountPool (Telethon sessions)"]
+    U --> B["Control Bot (aiogram, admin-only)"]
+    B --> O["Orchestrator"]
+    CLI["CLI (app.cli)"] --> O
+    O --> J["Joiner: join source groups"]
+    O --> C["Collector: scan recent messages"]
+    C -->|active users| DB[("SQLite state.db")]
+    O --> M["Migrator: AddChatUser / InviteToChannel"]
+    A --> J & C & M
+    J & C & M --> R["RateLimiter (pacing + quotas)"]
+    DB --> M
+    M -->|only when ENABLE_REAL_ACTIONS=true| T["Target group you administer"]
+    LOGS["logs/app.log (redacted)"] -.-> A & B & O & M

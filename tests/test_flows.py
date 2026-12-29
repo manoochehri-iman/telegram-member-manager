@@ -245,7 +245,10 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         orch = Orchestrator(self.db, self.pool, self.limiter)
         with patch.object(settings, "enable_real_actions", False):
             msg = await orch.add_source("https://t.me/+AbCdEfGhIjKlMnOp")
-            self.assertIn("ثبت شد", msg)
+            self.assertIn("Source registered", msg)
+            orch.lang = "fa"
+            msg_fa = await orch.add_source("https://t.me/+AbCdEfGhIjKlMnOp")
+            self.assertIn("ثبت شد", msg_fa)
         pending = self.db.list_pending_chats()
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["kind"], "source")

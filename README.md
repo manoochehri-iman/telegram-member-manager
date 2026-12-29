@@ -41,7 +41,9 @@ A self-hosted Python control panel for **multi-account Telegram group management
 - **Global + per-account rate limiting** — configurable delays, jitter, hourly/daily quotas, `FloodWait` handling, and `PeerFlood` cooldowns.
 - **Ownership safeguard** — with `OWNED_TARGET_ONLY=true` (default), at least one connected account must administer the target group before migration can run.
 - **DRY-RUN by default** — `ENABLE_REAL_ACTIONS=false` performs no joins and no member additions until you explicitly enable live execution.
-- **Admin bot + CLI** — Persian-language control bot for day-to-day operation and a full CLI for automation and unattended runs.
+- **Admin bot + CLI** — multilingual control bot for day-to-day operation and a full CLI for automation and unattended runs.
+- **29-language UI** — complete catalogs in `app/locales/*.json` for the installer, guided wizard, bot messages/buttons, errors and help. Default bot language is Persian (`fa`); change it anytime with `/lang <code>`. Dutch, French and German (including Belgium/Switzerland labels) are included; Russian is intentionally excluded.
+- **No system Python required on Windows** — `install.bat` downloads a pinned, SHA-256-verified `uv` bootstrapper and installs a private Python 3.12 automatically.
 
 ---
 
@@ -69,18 +71,18 @@ Pipeline stages: **Join sources → Collect active members → Migrate to target
 
 ## Guided setup (recommended)
 
-New to Python or Telegram API setup? Use the one-click installer + guided wizard instead of editing `.env` by hand.
+New to Python or Telegram API setup? Use the one-click installer + guided wizard instead of editing `.env` by hand. The installer, wizard and bot all support the same **29 languages** (choose a number `1–29` or a code such as `fa`, `en`, `nl`, `fr`, `de`).
 
-### Windows
+### Windows (no Python installation needed)
 
 1. Download this repository (**Code → Download ZIP**, extract it) or `git clone` it.
-2. Double-click **`install.bat`** and choose your language (`1` = فارسی, `2` = English).
-3. The installer automatically checks Python 3.11+, creates `.venv`, installs dependencies, creates `.env`, and starts the wizard.
+2. Double-click **`install.bat`** and choose your language.
+3. On first run the installer downloads the official Astral `uv` 0.14.0 bootstrapper (pinned and SHA-256 verified), installs a private Python 3.12, creates `.venv`, installs dependencies, creates `.env`, and starts the wizard. No system Python, PATH changes or administrator rights are needed.
 
 ### macOS / Linux
 
 ```bash
-./install.sh en      # or: ./install.sh fa
+./install.sh         # prompts for a language (number or code)
 ```
 
 ### What the wizard asks (and links directly to each page)
@@ -99,7 +101,7 @@ You can re-run it at any time:
 
 ```bash
 .\.venv\Scripts\python.exe -m app.cli setup --lang fa   # Windows
-.venv/bin/python -m app.cli setup --lang en             # macOS / Linux
+.venv/bin/python -m app.cli setup --lang de             # macOS / Linux
 ```
 
 ### Continue inside Telegram
@@ -118,7 +120,7 @@ Start the bot with `run.bat` (Windows) or `python -m app`, then send **`/start`*
 
 ## Prerequisites
 
-1. **Python 3.11+**
+1. **Python 3.11+** (only for manual installation; `install.bat` on Windows installs its own portable Python 3.12 automatically)
 2. **Telegram API credentials** (`API_ID`, `API_HASH`):
    - Sign in at <https://my.telegram.org> — this is *Telegram Core*, not Telegram Web or Telegram Desktop.
    - Open **Development Tools** (formerly "API development tools") and create an application.
@@ -277,15 +279,16 @@ python -m app.cli migrate --limit 5 --wait               # small live batch firs
 | `/status` | Current job progress and member statistics |
 | `/pause` / `/resume` / `/stop` | Control a running job without stopping the bot |
 | `/report` | Summary report |
+| `/lang <code>` | Switch bot language (e.g. `fa`, `en`, `nl`, `fr`, `de`), saved per admin |
 
-Only users listed in `ADMIN_IDS` can issue commands.
+Only users listed in `ADMIN_IDS` can issue commands. The `/` autocomplete menu is always English (14 commands), while every bot reply and button follows the selected language.
 
 ---
 
 ## CLI reference
 
 ```text
-python -m app.cli setup [--lang en|fa]                         # guided first-run wizard
+python -m app.cli setup [--lang <code>]                        # guided wizard (29 language codes)
 python -m app.cli login <phone> [--session-string "<STRING>"]  # interactive account login
 python -m app.cli list-accounts                                # account status
 python -m app.cli export-session <phone>                       # export StringSession
@@ -335,13 +338,38 @@ State lives in a local SQLite database in **WAL mode** (`data/state.db` by defau
 
 ---
 
+## Language support
+
+There are 29 complete, key-for-key catalogs in `app/locales/` (124 keys each): `en`, `fa`, `ar`, `tr`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `uk`, `hi`, `ur`, `bn`, `id`, `ms`, `th`, `vi`, `zh`, `ja`, `ko`, `sw`, `he`, `el`, `hy`, `fi`, `da`, `no`. German, French and Dutch labels explicitly mention Germany/Switzerland/Belgium where relevant. Russian is intentionally not included.
+
+- Installer: choose a language at the very start (`install.bat` / `install.sh`).
+- Guided CLI wizard: `python -m app.cli setup --lang <code>`.
+- Bot: `/start` defaults to Persian (`fa`); use `/lang <code>` or the 🌐 Language button inside `/setup` to switch. The choice is saved per admin in the local SQLite database.
+- Validate all catalogs at any time: `python -m app.i18n check`.
+
+## Architecture diagrams in VS Code
+
+Mermaid diagrams are generated from the Python source and committed under `docs/`:
+
+- `docs/module_graph.mmd` — module dependency graph
+- `docs/flow.mmd` — setup / collect / migrate pipeline
+- `docs/ARCHITECTURE.md` — human-readable overview embedding both diagrams
+
+Open `docs/ARCHITECTURE.md` in VS Code with the recommended **Markdown Preview Mermaid Support** extension (offered automatically via `.vscode/extensions.json`), or run the **Generate Mermaid graphs** VS Code task (`.vscode/tasks.json`) to regenerate them after code changes:
+
+```bash
+python tools/gen_graph.py
+```
+
+---
+
 ## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-16 unit and integration tests cover configuration validation, parsing, database persistence, rate limiting, and end-to-end job flows with mocked Telegram clients.
+38 unit and integration tests cover configuration validation, parsing, database persistence, rate limiting, secret redaction, 29-language catalog completeness, setup flows, and end-to-end job flows with mocked Telegram clients.
 
 ---
 
@@ -354,7 +382,10 @@ app/
 ├── cli.py                # CLI administration and interactive login
 ├── runtime.py            # shared lifecycle container
 ├── config.py             # typed settings and placeholder validation (pydantic-settings)
-├── logging_setup.py      # console + rotating file logging
+├── logging_setup.py      # redacting console + rotating file logging
+├── i18n.py               # 29-language catalog loader and CLI
+├── locales/              # 29 JSON UI catalogs (124 keys each)
+├── setup_wizard.py       # multilingual guided first-run wizard
 ├── models.py             # domain models and timestamp helpers
 ├── db.py                 # SQLite WAL persistence
 ├── rate_limiter.py       # global/per-account pacing and quotas
@@ -370,9 +401,17 @@ tests/
 ├── test_config.py
 ├── test_db.py
 ├── test_flows.py
+├── test_i18n.py
 ├── test_parsing.py
-└── test_rate_limiter.py
+├── test_rate_limiter.py
+├── test_security.py
+└── test_setup.py
+.vscode/                   # recommended VS Code extension & graph task
+docs/                      # generated Mermaid graphs + ARCHITECTURE.md
+tools/gen_graph.py         # Mermaid graph generator
 .env.example               # documented environment template
+install.bat                # Windows one-click installer (bundles Python via uv)
+install.sh                 # macOS / Linux guided installer
 pyproject.toml             # package metadata
 requirements.txt           # runtime dependencies
 run.bat                    # Windows launcher
