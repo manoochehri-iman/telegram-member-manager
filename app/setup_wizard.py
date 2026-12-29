@@ -1,4 +1,4 @@
-"""Interactive first-run setup wizard for non-technical users.
+"""Interactive first-run setup wizard for non-technical users (29 languages).
 
 Writes .env safely, validates credentials with Telegram, connects the first
 account, registers a source/target, and runs a read-only collection preview.
@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import ROOT, settings
-from app.logging_setup import get_logger
+from app.i18n import normalize_lang, t
+from app.logging_setup import get_logger, safe_error
 from app.runtime import Runtime
 
 log = get_logger("setup")
@@ -35,17 +36,20 @@ class WizardIO:
     """Terminal I/O boundary (replaceable in tests)."""
 
     def __init__(self, lang: str = "en", stdin: Any = None, stdout: Any = None) -> None:
-        self.lang = "fa" if lang.lower().startswith("fa") else "en"
+        self.lang = normalize_lang(lang)
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
 
-    def say(self, en: str, fa: str = "") -> None:
-        self.stdout.write((fa if self.lang == "fa" and fa else en) + "\n")
+    def say(self, key: str, **kwargs: object) -> None:
+        self.stdout.write(t(self.lang, key, **kwargs) + "\n")
         self.stdout.flush()
 
-    def ask(self, en: str, fa: str = "", *, hidden: bool = False) -> str:
-        prompt = (fa if self.lang == "fa" and fa else en)
-        self.stdout.write(prompt + " ")
+    def line(self, text: str) -> None:
+        self.stdout.write(text + "\n")
+        self.stdout.flush()
+
+    def ask(self, key: str, *, hidden: bool = False, **kwargs: object) -> str:
+        self.stdout.write(t(self.lang, key, **kwargs) + " ")
         self.stdout.flush()
         if hidden:
             return getpass.getpass("").strip()
@@ -111,9 +115,9 @@ async def verify_bot_token(token: str) -> tuple[bool, str]:
                 data = await resp.json()
         if data.get("ok"):
             return True, str(data["result"].get("username") or data["result"].get("first_name") or "OK")
-        return False, str(data.get("description") or "Invalid token")
+        return False, safe_error(str(data.get("description") or "Invalid token"))
     except Exception as exc:
-        return False, type(exc).__name__
+        return False, safe_error(exc)
 
 
 class SetupWizard:
@@ -131,181 +135,128 @@ class SetupWizard:
 
     def _prompt_until_valid(
         self,
-        en_label: str,
-        fa_label: str,
+        label_key: str,
         validator: Any,
-        en_hint: str = "",
-        fa_hint: str = "",
+        hint_key: str = "",
         *,
         hidden: bool = False,
     ) -> str:
         while True:
-            value = self.io.ask(en_label, fa_label, hidden=hidden)
+            value = self.io.ask(label_key, hidden=hidden)
             if not value:
-                self.io.say("Setup cancelled.", "لغو شد.")
+                self.io.say("cancelled")
                 raise KeyboardInterrupt
-            ok, cleaned_or_error = validator(value)
+            ok, cleaned_or_hint = validator(value)
             if ok:
-                return cleaned_or_error
-            self.io.say(
-                f"Invalid value: {cleaned_or_error}. {en_hint}",
-                f"مقدار نامعتبر: {cleaned_or_error}. {fa_hint}",
-            )
+                return cleaned_or_hint
+            self.io.say("invalid", error=t(self.io.lang, cleaned_or_hint))
 
     @staticmethod
     def _validate_api_id(value: str) -> tuple[bool, str]:
         v = value.strip()
-        return (True, v) if API_ID_RE.fullmatch(v) else (False, "use digits only")
+        return (True, v) if API_ID_RE.fullmatch(v) else (False, "hint_id")
 
     @staticmethod
     def _validate_api_hash(value: str) -> tuple[bool, str]:
         v = value.strip()
-        return (True, v) if API_HASH_RE.fullmatch(v) else (False, "must be 32 hexadecimal characters")
+        return (True, v) if API_HASH_RE.fullmatch(v) else (False, "hint_hash")
 
     @staticmethod
     def _validate_bot_token(value: str) -> tuple[bool, str]:
         v = value.strip()
-        return (True, v) if BOT_TOKEN_RE.fullmatch(v) else (False, "expected <number>:<token> from @BotFather")
+        return (True, v) if BOT_TOKEN_RE.fullmatch(v) else (False, "hint_token")
 
     @staticmethod
     def _validate_admin_ids(value: str) -> tuple[bool, str]:
         parts = [x.strip() for x in value.replace(";", ",").split(",") if x.strip()]
         if parts and all(p.isdigit() for p in parts):
             return True, ",".join(parts)
-        return False, "enter numeric Telegram user ID(s), comma-separated"
+        return False, "hint_admin"
 
     async def run(self) -> int:
         io = self.io
-        io.say(
-            "=== Telegram Member Manager — Guided Setup ===",
-            "=== راهنمای نصب و راه‌اندازی تلگرام ممبر منیجر ===",
-        )
-        io.say(
-            "Safety: DRY-RUN stays enabled during setup. Nobody is added until you explicitly confirm.",
-            "ایمنی: در طول نصب حالت DRY-RUN فعال می‌ماند؛ تا تأیید صریح شما کسی اضافه نمی‌شود.",
-        )
-        io.say(
-            f"1) Telegram API credentials — open {MY_TELEGRAM_URL} -> Development Tools -> Create application",
-            f"۱) کلیدهای API تلگرام — باز کنید {MY_TELEGRAM_URL} ← Development Tools ← Create application",
-        )
+        self.rt.orch.lang = io.lang
+        io.say("banner")
+        io.say("safety")
+
+        io.say("step_api")
         if not settings.api_credentials_ok:
-            api_id = self._prompt_until_valid(
-                "   App api_id:", "   App api_id:", self._validate_api_id,
-                "Example: 12345", "مثال: ۱۲۳۴۵",
-            )
-            api_hash = self._prompt_until_valid(
-                "   App api_hash (hidden):", "   App api_hash (پنهان):", self._validate_api_hash,
-                "", "", hidden=True,
-            )
+            api_id = self._prompt_until_valid("api_id_prompt", self._validate_api_id)
+            api_hash = self._prompt_until_valid("api_hash_prompt", self._validate_api_hash, hidden=True)
             self.updates.update({"API_ID": api_id, "API_HASH": api_hash})
             self._save()
-        io.say("   API credentials: OK", "   کلیدهای API: تأیید شد ✅")
+        io.say("api_ok")
 
-        io.say(
-            f"2) Control bot — open {BOTFATHER_URL} and send /newbot",
-            f"۲) ربات کنترل — در {BOTFATHER_URL} دستور /newbot را بفرستید",
-        )
+        io.say("step_bot")
         if not settings.bot_token_ok:
-            token = self._prompt_until_valid(
-                "   BOT_TOKEN (hidden):", "   BOT_TOKEN (پنهان):", self._validate_bot_token,
-                "", "", hidden=True,
-            )
+            token = self._prompt_until_valid("bot_token_prompt", self._validate_bot_token, hidden=True)
             ok, info = await verify_bot_token(token)
             if not ok:
-                io.say(
-                    f"   Warning: could not verify token ({info}). Saving it anyway; check later with 'check'.",
-                    f"   هشدار: تأیید توکن ممکن نشد ({info}). ذخیره شد؛ بعداً با check بررسی کنید.",
-                )
+                io.say("bot_verify_warn", info=info)
             else:
-                io.say(f"   Bot verified: @{info}", f"   ربات تأیید شد: @{info}")
+                io.say("bot_verified", name=info)
             self.updates["BOT_TOKEN"] = token
             self._save()
         else:
-            io.say("   BOT_TOKEN: already configured", "   BOT_TOKEN: از قبل تنظیم است ✅")
+            io.say("bot_already")
 
-        io.say(
-            f"3) Your numeric Telegram user ID — see {USERINFO_URL}",
-            f"۳) آیدی عددی تلگرام خودتان — از {USERINFO_URL} بگیرید",
-        )
+        io.say("step_admin")
         if not settings.admin_ids:
-            admin_id = self._prompt_until_valid(
-                "   ADMIN_IDS:", "   ADMIN_IDS:", self._validate_admin_ids,
-                "Example: 123456789", "مثال: ۱۲۳۴۵۶۷۸۹",
-            )
+            admin_id = self._prompt_until_valid("admin_prompt", self._validate_admin_ids)
             self.updates["ADMIN_IDS"] = admin_id
             self._save()
-        io.say("   Admin ID: OK", "   آیدی ادمین: تأیید شد ✅")
+        io.say("admin_ok")
 
         # Keep live execution off; switching to LIVE is an explicit later step.
         self.updates.setdefault("ENABLE_REAL_ACTIONS", "false")
         self.updates.setdefault("OWNED_TARGET_ONLY", "true")
         self._save()
 
-        io.say(
-            "4) Connect your Telegram user account (enter the login code in THIS terminal when asked).",
-            "۴) اکانت تلگرام خودتان را وصل کنید (کد ورود را فقط در این ترمینال وارد کنید).",
-        )
+        io.say("step_login")
         if not self.rt.db.list_accounts():
-            phone = io.ask("   Phone with country code (or Enter to skip):",
-                           "   شماره با کد کشور (یا Enter برای رد شدن):")
+            phone = io.ask("phone_prompt")
             if phone:
                 try:
                     acc = await self.rt.pool.login(phone)
-                    io.say(f"   Account connected: #{acc.id}", f"   اکانت متصل شد: #{acc.id} ✅")
+                    io.say("account_connected", id=acc.id)
                 except Exception as exc:
-                    io.say(f"   Login failed: {exc}", f"   ورود ناموفق بود: {exc}")
+                    io.say("login_failed", error=safe_error(exc))
         else:
-            io.say("   Account already registered.", "   اکانت از قبل ثبت شده است ✅")
+            io.say("account_exists")
 
-        io.say(
-            "5) Add a SOURCE group (public @username, invite link, or numeric ID).",
-            "۵) یک گروه «منبع» اضافه کنید (@یوزرنیم، لینک دعوت یا ID عددی).",
-        )
-        src = io.ask("   Source (or Enter to skip):", "   منبع (یا Enter برای رد شدن):")
+        io.say("step_source")
+        src = io.ask("source_prompt")
         if src:
             try:
                 result = await self.rt.orch.add_source(src)
-                io.say("   " + result, "   " + result)
+                io.line("   " + result)
             except Exception as exc:
-                io.say(f"   Source error: {exc}", f"   خطای منبع: {exc}")
+                io.say("source_error", error=safe_error(exc))
 
-        io.say(
-            "6) Set your OWN TARGET group (you must be its admin to add members later).",
-            "۶) گروه «مقصد» خودتان را تنظیم کنید (برای اضافه‌کردن بعدی، باید ادمین آن باشید).",
-        )
-        tgt = io.ask("   Target (or Enter to skip):", "   مقصد (یا Enter برای رد شدن):")
+        io.say("step_target")
+        tgt = io.ask("target_prompt")
         if tgt:
             try:
                 result = await self.rt.orch.set_target(tgt)
-                io.say("   " + result, "   " + result)
+                io.line("   " + result)
             except Exception as exc:
-                io.say(f"   Target error: {exc}", f"   خطای مقصد: {exc}")
+                io.say("target_error", error=safe_error(exc))
 
         if self.rt.db.list_chats("source"):
-            io.say("7) Read-only collection preview (no members added)...",
-                   "۷) پیش‌نمایش جمع‌آوری اعضای فعال (بدون اضافه‌کردن کسی)...")
+            io.say("step_preview")
             try:
                 results = await self.rt.orch.collector.collect_all()
                 stats = self.rt.db.member_stats()
                 io.say(
-                    f"   Events: {sum(r.get('new_events', 0) for r in results)} | Active members: {stats['total']}",
-                    f"   رویدادها: {sum(r.get('new_events', 0) for r in results)} | اعضای فعال: {stats['total']}",
+                    "preview_stats",
+                    events=sum(r.get("new_events", 0) for r in results),
+                    total=stats["total"],
                 )
             except Exception as exc:
-                io.say(f"   Preview failed: {exc}", f"   پیش‌نمایش ناموفق بود: {exc}")
+                io.say("preview_failed", error=safe_error(exc))
 
-        io.say(
-            "Setup complete! Next:\n"
-            "  • Start the bot: .\\.venv\\Scripts\\python.exe -m app  (or .\\run.bat)\n"
-            "  • Open Telegram -> your bot -> /start and /setup (step-by-step guided menu)\n"
-            "  • Only when ready, set ENABLE_REAL_ACTIONS=true in .env and restart to go LIVE\n"
-            f"  • Full documentation: {README_URL}",
-            "نصب کامل شد! مراحل بعدی:\n"
-            "  • اجرای ربات: .\\.venv\\Scripts\\python.exe -m app  (یا .\\run.bat)\n"
-            "  • در تلگرام ← رباتتان ← /start و سپس /setup (راهنمای قدم‌به‌قدم)\n"
-            "  • فقط وقتی آماده شدید، در .env گزینه ENABLE_REAL_ACTIONS=true بگذارید و ربات را ریستارت کنید\n"
-            f"  • مستندات کامل: {README_URL}",
-        )
+        io.say("complete")
+        io.line(f"   {README_URL}")
         return 0
 
 
@@ -320,7 +271,7 @@ async def run_setup(lang: str = "en", rt: Runtime | None = None) -> int:
         wizard = SetupWizard(io, runtime)
         return await wizard.run()
     except KeyboardInterrupt:
-        io.say("Interrupted. Progress saved in .env.", "متوقف شد. پیشرفت در .env ذخیره شد.")
+        io.say("interrupted")
         return 130
     finally:
         if owns_rt:

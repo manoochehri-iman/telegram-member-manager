@@ -9,8 +9,9 @@ from app.account_manager import AccountPool
 from app.collector import Collector
 from app.config import settings
 from app.db import Database
+from app.i18n import t
 from app.joiner import Joiner, parse_chat_link
-from app.logging_setup import get_logger
+from app.logging_setup import get_logger, safe_error
 from app.migrator import Migrator
 from app.models import ChatKind, JobKind, JobStatus
 from app.rate_limiter import RateLimiter
@@ -37,6 +38,7 @@ class Orchestrator:
         self.active_task: asyncio.Task | None = None
         self.active_job_id: int | None = None
         self.notify: Callable[[str], Awaitable[None]] | None = None
+        self.lang: str = "en"
 
     @property
     def is_running(self) -> bool:
@@ -63,7 +65,7 @@ class Orchestrator:
         if entity is None:
             self.db.add_pending_chat(raw_link.strip(), ChatKind.SOURCE)
             self.db.log_event("WARNING", "source", f"registered pending source {ref.label}")
-            return f"✅ منبع ثبت شد (عضویت در اجرای بعدی): {ref.label}"
+            return t(self.lang, "orch_source_pending", label=ref.label)
         chat = self.db.upsert_chat(
             entity.id,
             title=getattr(entity, "title", "") or "",
@@ -72,17 +74,14 @@ class Orchestrator:
             kind=ChatKind.SOURCE,
             joined_by=acc_id,
         )
-        return f"✅ منبع اضافه شد: {chat.title or ref.label} (id={chat.entity_id})"
+        return t(self.lang, "orch_source_added", title=chat.title or ref.label, id=chat.entity_id)
 
     async def set_target(self, raw_link: str) -> str:
         ref = parse_chat_link(raw_link)
         entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
         if entity is None:
             self.db.add_pending_chat(raw_link.strip(), ChatKind.TARGET)
-            raise RuntimeError(
-                "امکان شناسایی گروه مقصد در این مرحله نبود (در حالت DRY-RUN لینک عمومی لازم است). "
-                "لینک ثبت شد و پس از فعال‌سازی اجرا، به‌خودی‌کار تنظیم می‌شود."
-            )
+            raise RuntimeError(t(self.lang, "orch_target_pending"))
         self.db.clear_chat_kind("target")
         chat = self.db.upsert_chat(
             entity.id,
@@ -99,11 +98,8 @@ class Orchestrator:
             ]
             if not admins:
                 self.db.clear_kind_for_entity(chat.entity_id)
-                raise RuntimeError(
-                    "هیچ‌یک از اکانت‌ها ادمین گروه مقصد نیستند (OWNED_TARGET_ONLY=true). "
-                    "یک اکانت را ادمین کنید یا این گزینه را در .env غیرفعال نمایید."
-                )
-        return f"🎯 گروه مقصد تنظیم شد: {chat.title or ref.label} (id={chat.entity_id})"
+                raise RuntimeError(t(self.lang, "orch_target_no_admin"))
+        return t(self.lang, "orch_target_set", title=chat.title or ref.label, id=chat.entity_id)
 
     def start(
         self,
@@ -113,7 +109,7 @@ class Orchestrator:
         lookback_days: int | None = None,
     ) -> int:
         if self.is_running:
-            raise RuntimeError("یک عملیات در حال اجراست. ابتدا /status را بررسی کنید.")
+            raise RuntimeError(t(self.lang, "orch_already_running"))
         self.db.set_flag("paused", "0")
         self.db.set_flag("stop", "0")
         job_id = self.db.create_job(
@@ -136,47 +132,50 @@ class Orchestrator:
     ) -> None:
         self.db.update_job(job_id, JobStatus.RUNNING)
         try:
-            await self._send(f"🚀 شروع عملیات #{job_id} ({kind.value})")
+            await self._send(t(self.lang, "orch_job_started", id=job_id, kind=kind.value))
 
             if kind in (JobKind.FULL, JobKind.JOIN):
                 joined = await self._join_sources()
-                await self._send(f"🔗 عضویت در منابع: {joined}")
+                await self._send(t(self.lang, "orch_joined", count=joined))
 
             if kind in (JobKind.FULL, JobKind.COLLECT):
                 results = await self.collector.collect_all(lookback_days=lookback_days)
                 total_new = sum(r.get("new_events", 0) for r in results)
                 errors = [f"{r['chat_id']}: {r['error']}" for r in results if "error" in r]
                 await self._send(
-                    f"📊 جمع‌آوری ممبرهای فعال: {total_new} رویداد جدید "
-                    f"| کل ممبرهای ذخیره‌شده: {self.db.member_stats()['total']}"
-                    + (f"\n⚠️ خطاها: {', '.join(errors)}" if errors else "")
+                    t(
+                        self.lang, "orch_collect_done",
+                        events=total_new, total=self.db.member_stats()["total"],
+                    )
+                    + (("\n" + t(self.lang, "orch_collect_errors", errors=", ".join(errors))) if errors else "")
                 )
 
             if kind in (JobKind.FULL, JobKind.MIGRATE):
                 try:
                     mig_job_id = self.migrator.create_job(limit=limit, created_by=self.active_job_id)
                 except RuntimeError as exc:
-                    await self._send(f"⏭️ مهاجرت رد شد: {exc}")
+                    await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
                 else:
-                    await self._send(f"📦 شروع مهاجرت job=#{mig_job_id}")
+                    await self._send(t(self.lang, "orch_migrate_started", id=mig_job_id))
                     summary = await self.migrator.run_job(mig_job_id)
                     await self._send(
-                        f"✅ مهاجرت #{mig_job_id} پایان یافت: "
-                        f"اضافه‌شده={summary.get('done', 0)}، "
-                        f"ردشده={summary.get('skipped', 0)}، "
-                        f"ناموفق={summary.get('failed', 0)}، "
-                        f"وضعیت={summary.get('status')}"
+                        t(
+                            self.lang, "orch_migrate_done",
+                            id=mig_job_id, done=summary.get("done", 0),
+                            skipped=summary.get("skipped", 0), failed=summary.get("failed", 0),
+                            status=summary.get("status"),
+                        )
                     )
 
             if self.db.stop_requested:
                 self.db.update_job(job_id, JobStatus.STOPPED)
             else:
                 self.db.update_job(job_id, JobStatus.COMPLETED)
-            await self._send(f"🏁 عملیات #{job_id} به پایان رسید.")
+            await self._send(t(self.lang, "orch_job_finished", id=job_id))
         except Exception as exc:
             log.exception("pipeline job=%s failed", job_id)
             self.db.update_job(job_id, JobStatus.FAILED, str(exc))
-            await self._send(f"❌ عملیات #{job_id} ناموفق: {exc}")
+            await self._send(t(self.lang, "orch_job_failed", id=job_id, error=safe_error(exc)))
         finally:
             self.active_task = None
             self.active_job_id = None

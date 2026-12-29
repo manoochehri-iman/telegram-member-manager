@@ -24,5 +24,7 @@ data/*.db-shm
 data/*.db-wal
 
 # Editors
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
 .idea/

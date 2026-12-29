@@ -8,7 +8,7 @@ import os
 import sys
 
 from app.config import settings
-from app.logging_setup import get_logger, setup_logging
+from app.logging_setup import get_logger, safe_error, setup_logging
 from app.models import JobKind
 from app.runtime import Runtime
 
@@ -46,8 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--wait", action="store_true")
 
+    from app.i18n import LANG_CODES
+
     setup = sub.add_parser("setup", help="Guided first-run setup wizard")
-    setup.add_argument("--lang", choices=("en", "fa"), default=None, help="Wizard language")
+    setup.add_argument("--lang", choices=sorted(LANG_CODES), default=None, help="Wizard language code")
 
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
@@ -84,14 +86,16 @@ async def run_async(args: argparse.Namespace) -> int:
     if args.cmd == "setup":
         from app.setup_wizard import run_setup
 
-        lang = args.lang or ("fa" if "fa" in os.environ.get("LANG", "").lower() else "en")
+        from app.i18n import normalize_lang
+
+        lang = args.lang or normalize_lang(os.environ.get("LANG", ""), default="en")
         return await run_setup(lang=lang)
 
     if args.cmd not in ("reset-db", "bot") and (args.cmd != "check" or settings.api_credentials_ok):
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:
-            print(f"[ERROR] {exc}")
+            print(f"[ERROR] {safe_error(exc)}")
             return 1
 
     if args.cmd == "login":
@@ -101,7 +105,7 @@ async def run_async(args: argparse.Namespace) -> int:
             print(f"✅ Logged in: account=#{acc.id} {me.phone or acc.phone} ({me.first_name})")
             return 0
         except Exception as exc:
-            print(f"[ERROR] login failed: {exc}")
+            print(f"[ERROR] login failed: {safe_error(exc)}")
             return 1
 
     if args.cmd == "list-accounts":
@@ -194,7 +198,7 @@ def main() -> None:
         code = 130
     except Exception as exc:
         log.exception("fatal error")
-        print(f"[ERROR] {exc}")
+        print(f"[ERROR] {safe_error(exc)}")
         code = 1
     raise SystemExit(code)
 

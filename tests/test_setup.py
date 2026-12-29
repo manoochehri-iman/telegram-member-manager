@@ -24,12 +24,19 @@ class FakeIO(WizardIO):
         super().__init__(lang=lang)
         self.answers = list(answers)
         self.written: list[str] = []
+        self.keys: list[str] = []
 
-    def say(self, en: str, fa: str = "") -> None:
-        self.written.append(fa if self.lang == "fa" and fa else en)
+    def say(self, key: str, **kwargs: object) -> None:
+        from app.i18n import t
 
-    def ask(self, en: str, fa: str = "", *, hidden: bool = False) -> str:
-        self.written.append(fa if self.lang == "fa" and fa else en)
+        self.keys.append(key)
+        self.written.append(t(self.lang, key, **kwargs))
+
+    def ask(self, key: str, *, hidden: bool = False, **kwargs: object) -> str:
+        from app.i18n import t
+
+        self.keys.append(key)
+        self.written.append(t(self.lang, key, **kwargs))
         return self.answers.pop(0) if self.answers else ""
 
 
@@ -125,8 +132,10 @@ class SetupFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wizard_persian_language(self):
         io = FakeIO([], lang="fa")
-        io.say("Hello", "سلام")
-        self.assertEqual(io.written[-1], "سلام")
+        io.say("cancelled")
+        self.assertEqual(io.written[-1], "لغو شد.")
+        io.say("admin_denied")
+        self.assertIn("مجوز", io.written[-1])
 
 
 class AdminMiddlewareTests(unittest.IsolatedAsyncioTestCase):
@@ -136,8 +145,9 @@ class AdminMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         handler = AsyncMock()
         cq = create_autospec(types.CallbackQuery, instance=True)
         cq.answer = AsyncMock()
+        db = SimpleNamespace(get_flag=lambda key, default=None: default)
         with patch.object(settings, "admin_ids", [100]):
-            result = await AdminMiddleware()(handler, cq, {"event_from_user": SimpleNamespace(id=999)})
+            result = await AdminMiddleware(db)(handler, cq, {"event_from_user": SimpleNamespace(id=999)})
         self.assertIsNone(result)
         handler.assert_not_awaited()
         cq.answer.assert_awaited_once()
