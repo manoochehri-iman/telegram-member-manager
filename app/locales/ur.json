@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 منتقلی کا کام=#{id} شروع ہوا",
   "orch_migrate_done": "✅ منتقلی #{id} مکمل: شامل={done}, چھوڑے={skipped}, ناکام={failed}, حیثیت={status}",
   "orch_job_finished": "🏁 کام #{id} مکمل ہوا۔",
-  "orch_job_failed": "❌ کام #{id} ناکام: {error}"
+  "orch_job_failed": "❌ کام #{id} ناکام: {error}",
+  "mode_title": "⚙️ موڈ: {mode}",
+  "mode_on_ask": "LIVE موڈ آن کریں؟ اصل شمولیت اور ممبر شامل کرنے کی اجازت ہوگی۔ آپ کسی بھی وقت /mode off سے DRY-RUN پر واپس جا سکتے ہیں۔",
+  "mode_on_ok": "🟢 LIVE موڈ آن ہے۔ اصل اقدامات کی اجازت ہے۔",
+  "mode_off_ok": "🔒 DRY-RUN موڈ آن ہے۔ کوئی اصل شمولیت یا ممبر شامل نہیں کیا جائے گا۔",
+  "mode_usage": "موڈ بدلنے کے لیے /mode on، /mode off یا /setup کے بٹن استعمال کریں۔",
+  "btn_live_on": "🟢 LIVE آن کریں",
+  "btn_live_off": "🔒 DRY-RUN پر واپس جائیں"
 }

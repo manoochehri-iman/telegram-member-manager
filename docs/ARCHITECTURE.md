@@ -44,6 +44,7 @@ flowchart LR
     orchestrator["orchestrator.py"]
     rate_limiter["rate_limiter.py"]
     runtime["runtime.py"]
+    safety["safety.py"]
     setup_wizard["setup_wizard.py"]
   __main__ --> bot
   __main__ --> runtime
@@ -58,12 +59,14 @@ flowchart LR
   bot --> logging_setup
   bot --> models
   bot --> orchestrator
+  bot --> safety
   cli --> bot
   cli --> config
   cli --> i18n
   cli --> logging_setup
   cli --> models
   cli --> runtime
+  cli --> safety
   cli --> setup_wizard
   collector --> account_manager
   collector --> config
@@ -105,6 +108,8 @@ flowchart LR
   runtime --> logging_setup
   runtime --> orchestrator
   runtime --> rate_limiter
+  safety --> config
+  safety --> logging_setup
   setup_wizard --> config
   setup_wizard --> i18n
   setup_wizard --> logging_setup

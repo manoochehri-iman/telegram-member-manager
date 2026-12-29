@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Migration job=#{id} started",
   "orch_migrate_done": "✅ Migration #{id} finished: added={done}, skipped={skipped}, failed={failed}, status={status}",
   "orch_job_finished": "🏁 Operation #{id} finished.",
-  "orch_job_failed": "❌ Operation #{id} failed: {error}"
+  "orch_job_failed": "❌ Operation #{id} failed: {error}",
+  "mode_title": "⚙️ Mode: {mode}",
+  "mode_on_ask": "Enable LIVE mode? Real joins and member additions will be allowed. You can return to DRY-RUN anytime with /mode off.",
+  "mode_on_ok": "🟢 LIVE mode enabled. Real actions are allowed.",
+  "mode_off_ok": "🔒 DRY-RUN mode enabled. No real joins or additions will be performed.",
+  "mode_usage": "Use /mode on, /mode off, or the buttons in /setup to switch modes.",
+  "btn_live_on": "🟢 Enable LIVE",
+  "btn_live_off": "🔒 Switch to DRY-RUN"
 }

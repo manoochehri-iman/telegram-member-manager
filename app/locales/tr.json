@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Taşıma işi=#{id} başladı",
   "orch_migrate_done": "✅ Taşıma #{id} bitti: eklenen={done}, atlanan={skipped}, başarısız={failed}, durum={status}",
   "orch_job_finished": "🏁 İşlem #{id} tamamlandı.",
-  "orch_job_failed": "❌ İşlem #{id} başarısız: {error}"
+  "orch_job_failed": "❌ İşlem #{id} başarısız: {error}",
+  "mode_title": "⚙️ Mod: {mode}",
+  "mode_on_ask": "LIVE modu açılsın mı? Gerçek katılım ve üye ekleme işlemlerine izin verilecek. /mode off ile istediğiniz zaman DRY-RUN'a dönebilirsiniz.",
+  "mode_on_ok": "🟢 LIVE modu açıldı. Gerçek işlemlere izin veriliyor.",
+  "mode_off_ok": "🔒 DRY-RUN modu açıldı. Gerçek katılım veya üye ekleme yapılmayacak.",
+  "mode_usage": "Mod değiştirmek için /mode on, /mode off veya /setup düğmelerini kullanın.",
+  "btn_live_on": "🟢 LIVE'i aç",
+  "btn_live_off": "🔒 DRY-RUN'a dön"
 }

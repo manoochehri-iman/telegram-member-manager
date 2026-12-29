@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Migreringsopgave=#{id} startet",
   "orch_migrate_done": "✅ Migrering #{id} afsluttet: tilføjet={done}, sprunget over={skipped}, fejlet={failed}, status={status}",
   "orch_job_finished": "🏁 Opgave #{id} afsluttet.",
-  "orch_job_failed": "❌ Opgave #{id} fejlede: {error}"
+  "orch_job_failed": "❌ Opgave #{id} fejlede: {error}",
+  "mode_title": "⚙️ Tilstand: {mode}",
+  "mode_on_ask": "Aktivér LIVE-tilstand? Rigtige tilmeldinger og tilføjelser af medlemmer tillades. Du kan når som helst vende tilbage til DRY-RUN med /mode off.",
+  "mode_on_ok": "🟢 LIVE-tilstand aktiveret. Rigtige handlinger er tilladt.",
+  "mode_off_ok": "🔒 DRY-RUN-tilstand aktiveret. Ingen rigtige tilmeldinger eller tilføjelser udføres.",
+  "mode_usage": "Brug /mode on, /mode off eller knapperne i /setup til at skifte tilstand.",
+  "btn_live_on": "🟢 Aktivér LIVE",
+  "btn_live_off": "🔒 Skift til DRY-RUN"
 }

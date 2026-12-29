@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 마이그레이션 작업=#{id} 시작",
   "orch_migrate_done": "✅ 마이그레이션 #{id} 완료: 추가={done}, 건너뜀={skipped}, 실패={failed}, 상태={status}",
   "orch_job_finished": "🏁 작업 #{id} 완료.",
-  "orch_job_failed": "❌ 작업 #{id} 실패: {error}"
+  "orch_job_failed": "❌ 작업 #{id} 실패: {error}",
+  "mode_title": "⚙️ 모드: {mode}",
+  "mode_on_ask": "LIVE 모드를 켤까요? 실제 가입 및 멤버 추가가 허용됩니다. /mode off로 언제든 DRY-RUN으로 돌아갈 수 있습니다.",
+  "mode_on_ok": "🟢 LIVE 모드가 켜졌습니다. 실제 작업이 허용됩니다.",
+  "mode_off_ok": "🔒 DRY-RUN 모드가 켜졌습니다. 실제 가입이나 추가는 수행되지 않습니다.",
+  "mode_usage": "/mode on, /mode off 또는 /setup 버튼으로 모드를 전환하세요.",
+  "btn_live_on": "🟢 LIVE 켜기",
+  "btn_live_off": "🔒 DRY-RUN으로 전환"
 }

@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Migratietaak=#{id} gestart",
   "orch_migrate_done": "✅ Migratie #{id} voltooid: toegevoegd={done}, overgeslagen={skipped}, mislukt={failed}, status={status}",
   "orch_job_finished": "🏁 Bewerking #{id} voltooid.",
-  "orch_job_failed": "❌ Bewerking #{id} mislukt: {error}"
+  "orch_job_failed": "❌ Bewerking #{id} mislukt: {error}",
+  "mode_title": "⚙️ Modus: {mode}",
+  "mode_on_ask": "LIVE-modus inschakelen? Echte lidmaatschappen en het toevoegen van leden worden toegestaan. U kunt op elk moment terug naar DRY-RUN met /mode off.",
+  "mode_on_ok": "🟢 LIVE-modus ingeschakeld. Echte acties zijn toegestaan.",
+  "mode_off_ok": "🔒 DRY-RUN-modus ingeschakeld. Er worden geen echte lidmaatschappen of toevoegingen uitgevoerd.",
+  "mode_usage": "Gebruik /mode on, /mode off of de knoppen in /setup om te wisselen.",
+  "btn_live_on": "🟢 LIVE inschakelen",
+  "btn_live_off": "🔒 Terug naar DRY-RUN"
 }

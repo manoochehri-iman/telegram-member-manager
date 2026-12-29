@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 移行ジョブ=#{id} を開始しました",
   "orch_migrate_done": "✅ 移行 #{id} 完了：追加={done}、スキップ={skipped}、失敗={failed}、状態={status}",
   "orch_job_finished": "🏁 ジョブ #{id} が完了しました。",
-  "orch_job_failed": "❌ ジョブ #{id} が失敗しました：{error}"
+  "orch_job_failed": "❌ ジョブ #{id} が失敗しました：{error}",
+  "mode_title": "⚙️ モード: {mode}",
+  "mode_on_ask": "LIVE モードを有効にしますか？実際の参加とメンバー追加が許可されます。/mode off でいつでも DRY-RUN に戻せます。",
+  "mode_on_ok": "🟢 LIVE モードを有効にしました。実際の操作が許可されています。",
+  "mode_off_ok": "🔒 DRY-RUN モードを有効にしました。実際の参加や追加は行われません。",
+  "mode_usage": "モード切替には /mode on、/mode off、または /setup のボタンを使用してください。",
+  "btn_live_on": "🟢 LIVE を有効化",
+  "btn_live_off": "🔒 DRY-RUN に戻す"
 }

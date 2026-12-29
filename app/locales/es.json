@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Trabajo de migración=#{id} iniciado",
   "orch_migrate_done": "✅ Migración #{id} finalizada: añadidos={done}, omitidos={skipped}, fallidos={failed}, estado={status}",
   "orch_job_finished": "🏁 Operación #{id} finalizada.",
-  "orch_job_failed": "❌ Operación #{id} fallida: {error}"
+  "orch_job_failed": "❌ Operación #{id} fallida: {error}",
+  "mode_title": "⚙️ Modo: {mode}",
+  "mode_on_ask": "¿Activar el modo LIVE? Se permitirán uniones y adiciones reales de miembros. Puede volver a DRY-RUN en cualquier momento con /mode off.",
+  "mode_on_ok": "🟢 Modo LIVE activado. Las acciones reales están permitidas.",
+  "mode_off_ok": "🔒 Modo DRY-RUN activado. No se realizarán uniones ni adiciones reales.",
+  "mode_usage": "Use /mode on, /mode off o los botones de /setup para cambiar de modo.",
+  "btn_live_on": "🟢 Activar LIVE",
+  "btn_live_off": "🔒 Volver a DRY-RUN"
 }

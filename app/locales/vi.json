@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Đã bắt đầu tác vụ di chuyển=#{id}",
   "orch_migrate_done": "✅ Di chuyển #{id} hoàn tất: thêm={done}, bỏ qua={skipped}, lỗi={failed}, trạng thái={status}",
   "orch_job_finished": "🏁 Tác vụ #{id} hoàn tất.",
-  "orch_job_failed": "❌ Tác vụ #{id} thất bại: {error}"
+  "orch_job_failed": "❌ Tác vụ #{id} thất bại: {error}",
+  "mode_title": "⚙️ Chế độ: {mode}",
+  "mode_on_ask": "Bật chế độ LIVE? Tham gia và thêm thành viên thực sẽ được phép. Bạn có thể quay lại DRY-RUN bất cứ lúc nào bằng /mode off.",
+  "mode_on_ok": "🟢 Đã bật chế độ LIVE. Các thao tác thực được phép.",
+  "mode_off_ok": "🔒 Đã bật chế độ DRY-RUN. Không thực hiện tham gia hay thêm thành viên thực.",
+  "mode_usage": "Dùng /mode on, /mode off hoặc các nút trong /setup để đổi chế độ.",
+  "btn_live_on": "🟢 Bật LIVE",
+  "btn_live_off": "🔒 Về DRY-RUN"
 }

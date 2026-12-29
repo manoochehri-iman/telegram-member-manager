@@ -82,6 +82,14 @@ class LocaleTests(unittest.TestCase):
             cat = load_catalog(code)
             self.assertFalse(keys - set(cat), f"Missing orch keys in {code}")
 
+    def test_bot_mode_keys_exist_in_every_catalog(self):
+        source = (Path(__file__).resolve().parents[1] / "app" / "bot.py").read_text(encoding="utf-8")
+        keys = set(re.findall(r'"((?:mode_|btn_live_)\w+)"', source))
+        self.assertTrue(keys)
+        for code, _ in LANGUAGES:
+            cat = load_catalog(code)
+            self.assertFalse(keys - set(cat), f"Missing mode keys in {code}")
+
     def test_redaction_masks_bot_token(self):
         from app.logging_setup import redact, safe_error
 

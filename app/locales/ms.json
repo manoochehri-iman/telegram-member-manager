@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 Tugasan pemindahan=#{id} dimulakan",
   "orch_migrate_done": "✅ Pemindahan #{id} selesai: ditambah={done}, dilangkau={skipped}, gagal={failed}, status={status}",
   "orch_job_finished": "🏁 Tugasan #{id} selesai.",
-  "orch_job_failed": "❌ Tugasan #{id} gagal: {error}"
+  "orch_job_failed": "❌ Tugasan #{id} gagal: {error}",
+  "mode_title": "⚙️ Mod: {mode}",
+  "mode_on_ask": "Aktifkan mod LIVE? Penyertaan dan penambahan ahli sebenarnya akan dibenarkan. Anda boleh kembali ke DRY-RUN bila-bila masa dengan /mode off.",
+  "mode_on_ok": "🟢 Mod LIVE diaktifkan. Tindakan sebenar dibenarkan.",
+  "mode_off_ok": "🔒 Mod DRY-RUN diaktifkan. Tiada penyertaan atau penambahan ahli sebenar dilakukan.",
+  "mode_usage": "Gunakan /mode on, /mode off atau butang dalam /setup untuk menukar mod.",
+  "btn_live_on": "🟢 Aktifkan LIVE",
+  "btn_live_off": "🔒 Kembali ke DRY-RUN"
 }

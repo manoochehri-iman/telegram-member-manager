@@ -122,5 +122,12 @@
   "orch_migrate_started": "📦 משימת העברה=#{id} החלה",
   "orch_migrate_done": "✅ ההעברה #{id} הושלמה: נוספו={done}, דולגו={skipped}, נכשלו={failed}, מצב={status}",
   "orch_job_finished": "🏁 הפעולה #{id} הושלמה.",
-  "orch_job_failed": "❌ הפעולה #{id} נכשלה: {error}"
+  "orch_job_failed": "❌ הפעולה #{id} נכשלה: {error}",
+  "mode_title": "⚙️ מצב: {mode}",
+  "mode_on_ask": "להפעיל מצב LIVE? יתאפשרו הצטרפויות והוספות אמיתיות של חברים. תוכלו לחזור ל-DRY-RUN בכל עת באמצעות /mode off.",
+  "mode_on_ok": "🟢 מצב LIVE הופעל. פעולות אמיתיות מותרות.",
+  "mode_off_ok": "🔒 מצב DRY-RUN הופעל. לא יבוצעו הצטרפויות או הוספות אמיתיות.",
+  "mode_usage": "השתמשו ב-/mode on, /mode off או בכפתורים ב-/setup להחלפת מצב.",
+  "btn_live_on": "🟢 הפעל LIVE",
+  "btn_live_off": "🔒 חזור ל-DRY-RUN"
 }

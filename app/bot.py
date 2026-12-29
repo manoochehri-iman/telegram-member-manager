@@ -16,6 +16,7 @@ from app.i18n import BOT_DEFAULT_LANG, normalize_lang, t
 from app.logging_setup import get_logger, safe_error
 from app.models import JobKind
 from app.orchestrator import Orchestrator
+from app.safety import set_live_mode
 
 log = get_logger("bot")
 
@@ -129,6 +130,15 @@ class ControlBot:
             + ("" if online else t(lang, "no_account_hint") + "\n")
         )
 
+    def _mode_keyboard(self, lang: str, enabled: bool) -> InlineKeyboardMarkup:
+        rows = []
+        if enabled:
+            rows.append([InlineKeyboardButton(text=t(lang, "btn_live_off"), callback_data="mode:off")])
+        else:
+            rows.append([InlineKeyboardButton(text=t(lang, "btn_live_on"), callback_data="mode:confirm")])
+        rows.append([InlineKeyboardButton(text=t(lang, "btn_cancel"), callback_data="mode:cancel")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     async def _setup_reply(
         self,
         event: types.Message | types.CallbackQuery,
@@ -180,6 +190,34 @@ class ControlBot:
             if uid in settings.admin_ids:
                 self.orch.lang = code
             await msg.answer(t(code, "setup_lang_ok", lang=code))
+
+        @dp.message(Command("mode"))
+        async def cmd_mode(msg: types.Message, command: CommandObject) -> None:
+            lang = self._lang(msg.from_user.id if msg.from_user else None)
+            arg = (command.args or "").strip().lower()
+            if arg in ("on", "live", "enable"):
+                text = t(lang, "mode_on_ask") + "\n\n" + t(lang, "mode_title", mode=mode_badge())
+                await msg.answer(text, reply_markup=self._mode_keyboard(lang, settings.enable_real_actions))
+            elif arg in ("off", "dry", "dryrun", "dry-run", "disable"):
+                set_live_mode(False)
+                await msg.answer(t(lang, "mode_off_ok"))
+            else:
+                await msg.answer(t(lang, "mode_title", mode=mode_badge()) + "\n" + t(lang, "mode_usage"))
+
+        @dp.callback_query(F.data.startswith("mode:"))
+        async def cb_mode(cq: types.CallbackQuery) -> None:
+            lang = self._lang(cq.from_user.id if cq.from_user else None)
+            action = (cq.data or "").split(":", 1)[-1]
+            if action == "confirm":
+                set_live_mode(True)
+                text = t(lang, "mode_on_ok")
+            elif action == "off":
+                set_live_mode(False)
+                text = t(lang, "mode_off_ok")
+            else:
+                text = t(lang, "mode_title", mode=mode_badge())
+            await cq.answer()
+            await cq.message.answer(text)
 
         @dp.message(Command("status"))
         async def cmd_status(msg: types.Message) -> None:
@@ -391,7 +429,10 @@ class ControlBot:
                     text = t(lang, "warn_prefix", error=safe_error(exc))
                 await self._setup_reply(cq, text, step="idle", lang=lang)
             elif action == "live":
-                await self._setup_reply(cq, t(lang, "setup_live"), step="idle", lang=lang)
+                self.db.set_flag("setup_step", "idle")
+                text = t(lang, "setup_live") + "\n\n" + t(lang, "mode_title", mode=mode_badge())
+                await cq.answer()
+                await cq.message.answer(text, reply_markup=self._mode_keyboard(lang, settings.enable_real_actions))
             elif action == "cancel":
                 await self._setup_reply(cq, t(lang, "setup_closed"), step="", lang=lang)
 
