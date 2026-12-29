@@ -17,7 +17,7 @@ from app.collector import Collector
 from app.config import settings
 from app.db import Database
 from app.models import MemberRecord
-from app.migrator import Migrator
+from app.migrator import Migrator, _resolve_input_user
 from app.orchestrator import Orchestrator
 from app.rate_limiter import RateLimiter
 
@@ -173,6 +173,18 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             res2 = await mig.run_job(job_id2)
             self.assertEqual(res2["status"], "failed")
             self.assertIn("ChatAdminRequiredError", res2["error"])
+
+    async def test_resolve_input_user_falls_back_to_get_users(self):
+        class Client:
+            async def get_input_entity(self, user_id):
+                raise ValueError("empty entity cache")
+
+            async def __call__(self, request):
+                return [SimpleNamespace(id=request.id[0].user_id, access_hash=4242)]
+
+        resolved = await _resolve_input_user(Client(), 30)
+        self.assertEqual(resolved.user_id, 30)
+        self.assertEqual(resolved.access_hash, 4242)
 
     async def test_migrator_uses_integer_chat_id_and_stops_failed_items(self):
         self.db.record_event(30, self.chat.id, 10, datetime.now(timezone.utc), self.acc.id,

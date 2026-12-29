@@ -28,8 +28,9 @@ async def _resolve_input_user(client: Any, user_id: int) -> InputUser:
     try:
         entity = await get_input_entity(user_id)
     except (ValueError, TypeError):
+        # Telethon unwraps the users vector of users.getUsers into a plain list.
         result = await client(GetUsersRequest([PeerUser(user_id)]))
-        users = getattr(result, "users", None) or []
+        users = result if isinstance(result, list) else (getattr(result, "users", None) or [])
         if not users:
             raise ValueError(f"User {user_id} could not be resolved")
         return InputUser(users[0].id, users[0].access_hash)
