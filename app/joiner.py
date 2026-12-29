@@ -117,7 +117,11 @@ class Joiner:
                         entity = await client.get_entity(str(ref.value))
                 else:
                     # Entity IDs alone cannot join a private chat; membership must already exist.
-                    entity = await client.get_entity(int(ref.value))
+                    try:
+                        entity = await client.get_entity(int(ref.value))
+                    except ValueError:
+                        await client.get_dialogs(limit=None)
+                        entity = await client.get_entity(int(ref.value))
 
                 if entity is None:
                     raise RuntimeError("Telegram returned no chat object")
