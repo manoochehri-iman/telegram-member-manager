@@ -6,8 +6,9 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
-from telethon import errors, functions
-from telethon.tl.types import Channel
+from telethon import errors, functions, utils
+from telethon.tl.functions.users import GetUsersRequest
+from telethon.tl.types import Channel, InputUser, PeerUser
 
 from app.account_manager import PERMANENT_CHAT_ERRORS, PERMANENT_USER_ERRORS, AccountPool, classify_error
 from app.config import settings
@@ -17,6 +18,22 @@ from app.models import JobStatus, ItemStatus, utcnow
 from app.rate_limiter import RateLimiter
 
 log = get_logger("migrator")
+
+
+async def _resolve_input_user(client: Any, user_id: int) -> InputUser:
+    """Resolve an InputUser (with access_hash) even when the entity cache is empty."""
+    get_input_entity = getattr(client, "get_input_entity", None)
+    if get_input_entity is None:
+        return InputUser(user_id, 0)
+    try:
+        entity = await get_input_entity(user_id)
+    except (ValueError, TypeError):
+        result = await client(GetUsersRequest([PeerUser(user_id)]))
+        users = getattr(result, "users", None) or []
+        if not users:
+            raise ValueError(f"User {user_id} could not be resolved")
+        return InputUser(users[0].id, users[0].access_hash)
+    return utils.get_input_user(entity)
 
 
 class Migrator:
@@ -148,9 +165,11 @@ class Migrator:
                         channel=entity, users=[user_id]
                     ))
                 else:
-                    # AddChatUserRequest requires an integer chat_id for basic groups.
+                    # AddChatUserRequest needs an integer chat_id and an InputUser
+                    # carrying access_hash (not a bare int) for basic groups.
+                    input_user = await _resolve_input_user(client, user_id)
                     await client(functions.messages.AddChatUserRequest(
-                        chat_id=int(entity.id), user_id=user_id, fwd_limit=0
+                        chat_id=int(entity.id), user_id=input_user, fwd_limit=0
                     ))
                 self.db.finish_job_item(item_id, ItemStatus.DONE)
                 self.pool.note_action(acc.id, is_add=True)

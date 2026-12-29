@@ -185,6 +185,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             res = await mig.run_job(job_id)
         self.assertEqual(res["done"], 1)
         self.assertIsInstance(client.last_request.chat_id, int)
+        self.assertEqual(client.last_request.user_id.user_id, 30)
 
         # Terminal 'failed' items must never be picked again by the worker.
         item = self.db.next_job_item(job_id, datetime.now(timezone.utc))
