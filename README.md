@@ -1,94 +1,209 @@
 # Telegram Member Manager
 
-A Python-based control panel for managing and analyzing Telegram group members using **multiple user accounts** and a **Telegram bot command interface**.
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Tests: unittest](https://img.shields.io/badge/tests-unittest-brightgreen.svg)](tests/)
 
-## What it does
+A self-hosted Python control panel for **multi-account Telegram group management**. It connects one or more Telegram user accounts (MTProto via Telethon), collects **active members** from source-group message history, and performs **rate-limited, resumable member migration** into a target group you administer. A private **aiogram 3 bot** provides the command interface.
 
-1. **Connect multiple accounts**: each user account is logged in with its own session (local `.session` file or portable `StringSession`). The account pool tracks status, quotas, and cooldowns per account.
-2. **Join source groups**: joins source groups via public usernames or private invite links (`t.me/+...`) using available accounts.
-3. **Collect active members**: identifies active users by scanning message history (not by dumping the full member list). Scanning is **incremental (cursor-based)**, deduplicated, and stores activity scores in SQLite.
-4. **Migrate members to a target group**: runs a resumable migration job that distributes adds across accounts with rate limiting, quota control, and error handling.
-
----
-
-## Architecture
-
-```
-┌────────────────────────────┐
-│  Telegram Control Bot      │  aiogram 3 (admin-only)
-│  /collect /migrate /run... │
-└─────────────┬──────────────┘
-              │ Job
-┌─────────────▼──────────────┐
-│      Orchestrator          │
-│  Joiner → Collector →      │
-│         Migrator           │
-└──┬──────────┬──────────┬───┘
-   │          │          │
-┌──▼───┐  ┌───▼───┐  ┌───▼────┐
-│Acc #1│  │Acc #2 │  │Acc #N  │  Telethon (MTProto)
-└──┬───┘  └───┬───┘  └───┬────┘
-   └──────────┼───────────┘
-        ┌─────▼─────┐     ┌──────────────────┐
-        │ RateLimiter│     │ SQLite (WAL)     │
-        │ Global+Per │     │ accounts/chats/  │
-        │  Account   │     │ members/jobs/    │
-        └───────────┘     │ job_items/logs   │
-                          └──────────────────┘
-```
+> **Ethical & legal notice:** Only use this tool with groups and members you have a legitimate reason and permission to manage. Adding people to groups without their consent may violate Telegram's Terms of Service and can result in account restrictions or bans. The default configuration is intentionally conservative and starts in **DRY-RUN** mode.
 
 ---
 
-## Setup
+## Contents
 
-### 1) Prerequisites
-- **API_ID / API_HASH**: sign in at <https://my.telegram.org> (this is *Telegram Core*, not Telegram Web), open **Development Tools** (formerly "API development tools") and create an app; copy `App api_id` and `App api_hash`.
-- **BOT_TOKEN**: create a bot via `@BotFather`.
-- **ADMIN_IDS**: your numeric Telegram user ID (e.g. from `@userinfobot`).
-- Phone numbers for the user accounts you want to connect.
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [Quick start](#quick-start)
+- [Bot commands](#bot-commands)
+- [CLI reference](#cli-reference)
+- [Safety and rate limiting](#safety-and-rate-limiting)
+- [Persistence and resumability](#persistence-and-resumability)
+- [Operational notes](#operational-notes)
+- [Tests](#tests)
+- [Project structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+- [Security](#security)
+- [License](#license)
 
-### 2) Install dependencies
+---
 
-With `uv` (recommended):
-```powershell
-uv venv .venv --python 3.11
-uv pip install -r requirements.txt
+## Features
+
+- **Multi-account pool** — each Telegram user account uses its own local `.session` file or portable `StringSession`, with per-account status, quotas, and cooldowns.
+- **Flexible source references** — public usernames (`@name`, `https://t.me/name`), private invite links (`https://t.me/+...`, `https://t.me/joinchat/...`), or numeric chat IDs for private groups without an invite link.
+- **Active-member collection** — scans recent message history incrementally with a persisted per-chat cursor. Deduplicated by `UNIQUE(user_id, chat_id, message_id)`, with activity scoring, bot filtering, and channel-post filtering. Avoids `iter_participants`, which is restricted on large chats.
+- **Resumable migration** — adds collected members to the target group through durable SQLite job queues, with automatic pause/resume/stop and handoff between accounts on flood errors.
+- **Global + per-account rate limiting** — configurable delays, jitter, hourly/daily quotas, `FloodWait` handling, and `PeerFlood` cooldowns.
+- **Ownership safeguard** — with `OWNED_TARGET_ONLY=true` (default), at least one connected account must administer the target group before migration can run.
+- **DRY-RUN by default** — `ENABLE_REAL_ACTIONS=false` performs no joins and no member additions until you explicitly enable live execution.
+- **Admin bot + CLI** — Persian-language control bot for day-to-day operation and a full CLI for automation and unattended runs.
+
+---
+
+## How it works
+
+```mermaid
+flowchart TD
+    B["Control bot (aiogram 3)<br/>admin-only commands"] --> O["Orchestrator"]
+    C["CLI (app.cli)"] --> O
+    O --> J["Joiner<br/>resolve / join sources"]
+    O --> L["Collector<br/>incremental history cursor"]
+    O --> M["Migrator<br/>resumable job worker"]
+    J --> P["Account pool (Telethon MTProto)<br/>Acc #1 ... Acc #N"]
+    L --> P
+    M --> P
+    M --> R["Rate limiter<br/>global + per-account"]
+    O --> D[("SQLite WAL<br/>accounts / chats / members<br/>jobs / job_items")]
+    R --> D
+    P --> D
 ```
 
-Or with pip:
-```powershell
+Pipeline stages: **Join sources → Collect active members → Migrate to target**. Each stage can be run independently (`collect`, `migrate`) or together (`run`).
+
+---
+
+## Prerequisites
+
+1. **Python 3.11+**
+2. **Telegram API credentials** (`API_ID`, `API_HASH`):
+   - Sign in at <https://my.telegram.org> — this is *Telegram Core*, not Telegram Web or Telegram Desktop.
+   - Open **Development Tools** (formerly "API development tools") and create an application.
+   - Copy `App api_id` and `App api_hash`.
+3. **A control bot** created with [`@BotFather`](https://t.me/BotFather) (`/newbot`) — copy its token into `BOT_TOKEN`.
+4. **Your numeric Telegram user ID** for `ADMIN_IDS` (for example from [`@userinfobot`](https://t.me/userinfobot)).
+5. **Phone number(s)** of the Telegram user account(s) you will connect. These accounts must already be members of any private source group, or able to join it via invite link.
+
+---
+
+## Installation
+
+```bash
+git clone https://github.com/manoochehri-iman/telegram-member-manager.git
+cd telegram-member-manager
+```
+
+Create a virtual environment and install dependencies:
+
+```bash
+# Windows (PowerShell)
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+
+# macOS / Linux
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### 3) Configure `.env`
-```powershell
-copy .env.example .env
-```
-Edit `.env` and fill in real values.
+Alternatively, install the package metadata with `pip install -e .` (see `pyproject.toml`).
 
-> **Safety note:** `ENABLE_REAL_ACTIONS` defaults to `false`. In this mode the system runs as a **DRY RUN** (no real joins/adds). Set it to `true` only after verifying your setup.
+On Windows you can also launch the bot with `.\run.bat`.
 
-### 4) Add user accounts
-```powershell
-.\.venv\Scripts\python.exe -m app.cli login +1234567890
-```
-Enter the Telegram login code (and 2FA password if enabled). Repeat for each account.
+---
 
-To export a session for deployment:
-```powershell
-.\.venv\Scripts\python.exe -m app.cli export-session +1234567890
-.\.venv\Scripts\python.exe -m app.cli login +1234567890 --session-string "<STRING>"
+## Configuration
+
+Copy the example file and fill in real values:
+
+```bash
+copy .env.example .env     # Windows
+cp .env.example .env       # macOS / Linux
 ```
 
-### 5) Run
-```powershell
-.\.venv\Scripts\python.exe -m app
+| Variable | Description | Default |
+|---|---|---|
+| `API_ID`, `API_HASH` | Telegram Core API credentials | *required* |
+| `BOT_TOKEN` | Control bot token from `@BotFather` | *required* |
+| `ADMIN_IDS` | Comma-separated numeric Telegram user IDs allowed to control the bot | *required* |
+| `ENABLE_REAL_ACTIONS` | `false` = DRY-RUN (safe preview); `true` = execute real actions | `false` |
+| `OWNED_TARGET_ONLY` | Require a connected account to administer the target group | `true` |
+| `DB_PATH`, `SESSION_DIR`, `LOG_DIR` | Local state paths | `data/state.db`, `sessions`, `logs` |
+| `COLLECT_LOOKBACK_DAYS` | Message-history scan window | `30` |
+| `MIN_MESSAGES`, `MAX_MESSAGES_PER_CHAT` | Activity threshold and scan cap | `1`, `50000` |
+| `MAX_ACTIVE_PER_SOURCE` | Per-source member cap (`0` = unlimited) | `0` |
+| `SKIP_BOTS`, `SKIP_CHANNEL_POSTS` | Exclude bot accounts / channel posts | `true`, `true` |
+| `JOIN_DELAY_SECONDS`, `ADD_DELAY_SECONDS`, `PER_ACCOUNT_ADD_DELAY_SECONDS` | Anti-flood pacing | `25`, `6`, `12` |
+| `MAX_ADDS_PER_ACCOUNT_PER_HOUR`, `MAX_ADDS_PER_ACCOUNT_PER_DAY` | Per-account quotas | `20`, `80` |
+| `JITTER_SECONDS` | Random extra delay | `3` |
+| `PEER_FLOOD_COOLDOWN_SECONDS` | Cooldown after `PeerFlood` | `1800` |
+| `FLOOD_WAIT_MAX_SLEEP` | Sleep up to this many seconds; longer waits pause the account | `600` |
+| `LOG_LEVEL` | Logging verbosity | `INFO` |
+
+`.env` is git-ignored; never commit real credentials, session files, or the database.
+
+---
+
+## Quick start
+
+### 1. Validate configuration
+
+```bash
+python -m app.cli check
 ```
-Or:
-```powershell
-.\run.bat
+
+Expected output once configured:
+
+```text
+API_ID/API_HASH: OK
+BOT_TOKEN: OK
+ADMIN_IDS: [123456789]
+mode: DRY-RUN
+accounts: 1 online: 1
+target: NOT SET
+```
+
+### 2. Log in a user account
+
+```bash
+python -m app.cli login +989123456789
+```
+
+Enter the Telegram login code (and 2FA password if enabled) **in your own terminal**. Repeat for additional accounts. Sessions are stored under `sessions/`.
+
+For headless deployment, export and re-import a portable session string:
+
+```bash
+python -m app.cli export-session +989123456789
+python -m app.cli login +989123456789 --session-string "<STRING>"
+```
+
+### 3. Start the control bot
+
+```bash
+python -m app
+```
+
+Open a chat with your bot in Telegram and send `/start`. You should see `🔒 DRY-RUN` and the command list.
+
+### 4. Register sources and target
+
+In the bot chat:
+
+```text
+/addsource https://t.me/+invite_hash
+/addsource @public_group
+/addsource 1234567890
+/settarget @your_target_group
+```
+
+The target group **must be administered by at least one connected account** when live mode is enabled.
+
+> In DRY-RUN, private invite links are stored as *pending* (no join is performed), and public links are resolved read-only when possible. Pending links are resolved automatically after live mode is enabled.
+
+### 5. Preview, then enable live execution
+
+While `ENABLE_REAL_ACTIONS=false`, `/collect [days]` and `/migrate [limit]` run without joining groups or adding anyone. Once you are satisfied with the configuration, set `ENABLE_REAL_ACTIONS=true` in `.env`, restart the process, and run the pipeline in stages:
+
+```bash
+python -m app.cli add-source https://t.me/+invite_hash   # join source
+python -m app.cli collect --days 30 --wait               # read-only collection
+python -m app.cli status                                 # review member count
+python -m app.cli migrate --limit 5 --wait               # small live batch first
 ```
 
 ---
@@ -97,87 +212,143 @@ Or:
 
 | Command | Description |
 |---|---|
-| `/start`, `/help` | Help and current mode (LIVE / DRY-RUN) |
-| `/accounts` | Accounts, connection status, quotas, and flood cooldowns |
-| `/sources` | Source groups + last scan/cursor |
+| `/start`, `/help` | Help and current mode (`LIVE` / `DRY-RUN`) |
+| `/accounts` | Accounts, connection status, quotas, flood cooldowns |
+| `/sources` | Registered source groups and scan cursors |
 | `/target` | Current target group |
-| `/addsource <link>` | Register/join a source group |
-| `/settarget <link>` | Set the target group (validates admin ownership) |
+| `/addsource <link or ID>` | Register/join a source group |
+| `/settarget <link or ID>` | Set the target group (validates admin in live mode) |
 | `/collect [days]` | Collect active members from recent message history |
 | `/migrate [limit]` | Migrate collected members to the target |
 | `/run [limit]` | Full pipeline: join → collect → migrate |
-| `/status` | Current job progress and member stats |
-| `/pause` / `/resume` / `/stop` | Control execution without stopping the bot |
+| `/status` | Current job progress and member statistics |
+| `/pause` / `/resume` / `/stop` | Control a running job without stopping the bot |
 | `/report` | Summary report |
 
-## CLI commands
-
-```powershell
-python -m app.cli check                      # validate config and connections
-python -m app.cli add-source @group_link     # add a source
-python -m app.cli set-target @target_group   # set target
-python -m app.cli collect --days 30 --wait   # collect and wait
-python -m app.cli migrate --limit 50 --wait  # migrate 50 members
-python -m app.cli run --wait                 # full pipeline
-python -m app.cli status
-```
+Only users listed in `ADMIN_IDS` can issue commands.
 
 ---
 
-## Telegram limits & safeguards
+## CLI reference
 
-| Limit / risk | Mitigation |
+```text
+python -m app.cli login <phone> [--session-string "<STRING>"]  # interactive account login
+python -m app.cli list-accounts                                # account status
+python -m app.cli export-session <phone>                       # export StringSession
+python -m app.cli add-source <link or ID> [--no-join]          # register/join a source
+python -m app.cli set-target <link or ID>                      # set target group
+python -m app.cli collect [--days N] [--wait]                  # collect active members
+python -m app.cli migrate [--limit N] [--wait]                 # migrate members
+python -m app.cli run [--limit N] [--wait]                     # full pipeline
+python -m app.cli status                                       # current state and last job
+python -m app.cli check                                        # validate config and connectivity
+python -m app.cli reset-db --yes                               # delete local state
+python -m app.cli bot                                          # run bot + workers
+```
+
+`--wait` blocks until the asynchronous job finishes, which is convenient for scripts and cron jobs.
+
+---
+
+## Safety and rate limiting
+
+| Risk | Mitigation |
 |---|---|
-| **FloodWait** | Handled explicitly (`flood_sleep_threshold=0`): the account goes on cooldown, the item is rescheduled, and other accounts continue. |
-| **PeerFlood** | Long account cooldown (`PEER_FLOOD_COOLDOWN_SECONDS`) and immediate handoff to another account. |
-| **Per-account quotas** | Sliding hourly/daily counters in SQLite (`MAX_ADDS_PER_ACCOUNT_PER_HOUR` / `DAY`) + global/per-account delays + jitter. |
-| **User privacy restrictions** | Errors like `UserPrivacyRestrictedError`, `UserNotMutualContactError`, `InputUserDeactivatedError` are marked as permanent skips (no retry loops). |
-| **Member list access limits** | Active members are extracted from message history instead of `iter_participants` (more practical and lower risk). |
-| **Target group permissions** | `OWNED_TARGET_ONLY=true` requires at least one connected account to be an admin of the target group. |
-| **Interruptions / restarts** | Jobs and job items are persisted in SQLite; `/migrate` or `/run` resumes an incomplete job for the same target. `pause / resume / stop` are available. |
-| **Private links during DRY-RUN** | Links registered before live mode are stored as pending and resolved automatically after `ENABLE_REAL_ACTIONS=true`. |
-| **Duplicate scans** | `UNIQUE(user_id, chat_id, message_id)` and per-chat cursors prevent reprocessing. |
+| `FloodWait` / `SlowModeWait` | `flood_sleep_threshold=0`; short waits are slept, longer waits pause the account and reschedule remaining items. |
+| `PeerFlood` | Account is placed on `PEER_FLOOD_COOLDOWN_SECONDS` cooldown and work hands off to another account. |
+| Per-account quotas | Sliding hourly/daily counters in SQLite plus global and per-account delays with jitter. |
+| Privacy restrictions | `UserPrivacyRestrictedError`, `UserNotMutualContactError`, `InputUserDeactivatedError` are permanent skips (no retry loops). |
+| Target permissions | `OWNED_TARGET_ONLY=true` verifies admin rights on the target before migration. |
+| Duplicate processing | `UNIQUE(user_id, chat_id, message_id)` and per-chat cursors. |
 
-> **Important:** Adding users to groups without consent may violate Telegram policies and can lead to account restrictions or bans. The default rate settings are conservative; aggressive values are not recommended.
+> The default pacing is deliberately conservative. Do not lower delays or raise quotas aggressively.
+
+---
+
+## Persistence and resumability
+
+State lives in a local SQLite database in **WAL mode** (`data/state.db` by default): accounts, chats, pending links, members, activity events, jobs, job items, flags, and events log. If the process is interrupted, an incomplete migration job for the same target is resumed on the next `/migrate` or `/run`. `pause`, `resume`, and `stop` are persisted as flags so control is not lost across restarts.
+
+---
+
+## Operational notes
+
+- **One process per session file.** Do not run the bot and a CLI command against the same `.session` file simultaneously — Telethon's session database can report `database is locked`. Stop the bot before running CLI commands, or run CLI-only deployments.
+- **Numeric chat IDs** work for private groups that have no invite link (`parse_chat_link` accepts `-?\d{6,}`); the account must already be a member. Resolve the ID from your dialogs or with a Telegram client.
+- **Windows consoles** may default to `cp1252`; the CLI reconfigures stdout/stderr to UTF-8 so Persian messages and status symbols print correctly.
+- **DRY-RUN does not join chats.** Private invites stay pending until live mode is enabled; this is intentional so a dry run has zero side effects.
+- **No cloud services required** beyond the Telegram API; everything else is local.
+
+---
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+16 unit and integration tests cover configuration validation, parsing, database persistence, rate limiting, and end-to-end job flows with mocked Telegram clients.
 
 ---
 
 ## Project structure
 
-```
+```text
 app/
-├── __main__.py        # bot entrypoint
-├── cli.py             # CLI + account login
-├── runtime.py         # app lifecycle
-├── config.py          # typed settings (pydantic-settings)
-├── logging_setup.py   # console + rotating file logs
-├── models.py          # domain models
-├── db.py              # SQLite (WAL) persistence
-├── rate_limiter.py    # global/per-account pacing
-├── account_manager.py # account pool, quotas, error classification
-├── joiner.py          # group joining
-├── collector.py       # active member collection
-├── migrator.py        # resumable migration worker
-├── orchestrator.py    # pipeline orchestration & job control
-└── bot.py             # Telegram control panel (aiogram)
+├── __init__.py           # package marker
+├── __main__.py           # bot entrypoint
+├── cli.py                # CLI administration and interactive login
+├── runtime.py            # shared lifecycle container
+├── config.py             # typed settings and placeholder validation (pydantic-settings)
+├── logging_setup.py      # console + rotating file logging
+├── models.py             # domain models and timestamp helpers
+├── db.py                 # SQLite WAL persistence
+├── rate_limiter.py       # global/per-account pacing and quotas
+├── account_manager.py    # account pool, session handling, error classification
+├── joiner.py             # chat reference parsing and joining
+├── collector.py          # incremental active-member collection
+├── migrator.py           # resumable migration worker
+├── orchestrator.py       # pipeline orchestration and job control
+└── bot.py                # aiogram 3 control panel
 config/
-└── settings.example.json
+└── settings.example.json # example config reference
 tests/
+├── test_config.py
 ├── test_db.py
 ├── test_flows.py
 ├── test_parsing.py
 └── test_rate_limiter.py
+.env.example               # documented environment template
+pyproject.toml             # package metadata
+requirements.txt           # runtime dependencies
+run.bat                    # Windows launcher
 ```
 
-## Tests
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
+---
 
 ## Troubleshooting
 
-- **`No eligible account available`**: accounts are on cooldown or hit hourly/daily quotas; check `/accounts`.
-- **`account is NOT authorized`**: run `python -m app.cli login <phone>` again.
-- **`Target chat error: ChatAdminRequiredError`**: the acting account must be a target-group admin with "Add members" permission.
-- **`Long FloodWait`**: wait for the reported cooldown; jobs are resumable.
+| Symptom | Cause / fix |
+|---|---|
+| `API_ID/API_HASH: MISSING OR PLACEHOLDER` | Fill in real credentials from <https://my.telegram.org> → **Development Tools**. |
+| `Too many attempts. Please try again later.` | `my.telegram.org` throttled your number; wait before retrying (hours up to 24h). |
+| `No eligible account available` | Accounts are on cooldown or reached hourly/daily quota; inspect `/accounts`. |
+| `account is NOT authorized` / `account #1 failed to connect` | Re-run `python -m app.cli login <phone>`; ensure no other process holds the same session. |
+| `Could not find the input entity for ...` | Entity cache was empty; run `/collect` again (dialogs are refreshed automatically). |
+| `Target chat error: ChatAdminRequiredError` | The acting account needs the "Add members" admin permission in the target group. |
+| `Long FloodWait` | Wait out the cooldown; jobs resume automatically. |
+| `Unsupported chat reference` | Use `https://t.me/...`, `@username`, or a numeric chat ID (6+ digits). |
+
+---
+
+## Security
+
+- Never share `BOT_TOKEN`, `API_HASH`, login codes, 2FA passwords, or `.session` files. The interactive login prompts are meant for your local terminal only.
+- `.env`, `.session*`, `sessions/`, `logs/`, and `data/*.db*` are excluded by `.gitignore`.
+- Run the bot only on a machine you control; the database and sessions contain Telegram credentials.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
