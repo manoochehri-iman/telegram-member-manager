@@ -77,7 +77,7 @@ async def run_async(args: argparse.Namespace) -> int:
             await rt.stop()
         return 0
 
-    if args.cmd != "check":
+    if args.cmd != "check" or settings.api_credentials_ok:
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:
@@ -148,7 +148,7 @@ async def run_async(args: argparse.Namespace) -> int:
         print("BOT_TOKEN:", "OK" if settings.bot_token_ok else "MISSING OR PLACEHOLDER")
         print("ADMIN_IDS:", settings.admin_ids or "MISSING")
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
-        print("online accounts:", len(rt.pool.clients))
+        print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
         target = rt.db.get_target_chat()
         print("target:", target.title if target else "NOT SET")
         if target:
