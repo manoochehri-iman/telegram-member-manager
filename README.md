@@ -13,6 +13,7 @@ A self-hosted Python control panel for **multi-account Telegram group management
 ## Contents
 
 - [Features](#features)
+- [Guided setup (recommended)](#guided-setup-recommended)
 - [How it works](#how-it-works)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
@@ -66,6 +67,55 @@ Pipeline stages: **Join sources → Collect active members → Migrate to target
 
 ---
 
+## Guided setup (recommended)
+
+New to Python or Telegram API setup? Use the one-click installer + guided wizard instead of editing `.env` by hand.
+
+### Windows
+
+1. Download this repository (**Code → Download ZIP**, extract it) or `git clone` it.
+2. Double-click **`install.bat`** and choose your language (`1` = فارسی, `2` = English).
+3. The installer automatically checks Python 3.11+, creates `.venv`, installs dependencies, creates `.env`, and starts the wizard.
+
+### macOS / Linux
+
+```bash
+./install.sh en      # or: ./install.sh fa
+```
+
+### What the wizard asks (and links directly to each page)
+
+| Step | What you need | Where to get it |
+|---|---|---|
+| 1 | `API_ID` + `API_HASH` | [my.telegram.org/apps](https://my.telegram.org/apps) → **Development Tools → Create application** |
+| 2 | `BOT_TOKEN` | [@BotFather](https://t.me/BotFather) → `/newbot` (verified live via `getMe`) |
+| 3 | `ADMIN_IDS` (your numeric Telegram ID) | [@userinfobot](https://t.me/userinfobot) |
+| 4 | Your phone number | Login code is entered **locally in your terminal** — never shared with anyone |
+| 5 | Source group + your own target group | `@username`, invite link, or numeric ID (optional; can be added later in the bot) |
+
+Every value is validated immediately and saved safely into `.env`. Secrets are hidden while typing and are **never printed back** to the terminal or to any chat. **`ENABLE_REAL_ACTIONS=false` is enforced throughout setup** — the wizard finishes with a read-only collection preview showing how many active members were found, without adding anyone.
+
+You can re-run it at any time:
+
+```bash
+.\.venv\Scripts\python.exe -m app.cli setup --lang fa   # Windows
+.venv/bin/python -m app.cli setup --lang en             # macOS / Linux
+```
+
+### Continue inside Telegram
+
+Start the bot with `run.bat` (Windows) or `python -m app`, then send **`/start`** and **`/setup`** to your bot. The `/setup` button menu guides you step by step:
+
+1. Check accounts / source / target / active-member count
+2. Add a source group
+3. Set your own target group
+4. Run a read-only collection preview
+5. See the exact instructions for switching to LIVE mode
+
+> **Telegram requires three credentials** (`API_ID`/`API_HASH`, a BotFather token, and your own login code). No tool can bypass these, but the installer and wizard reduce setup to copying three values and confirming each step. Only **you** can enable real actions by explicitly setting `ENABLE_REAL_ACTIONS=true` in `.env` and restarting.
+
+---
+
 ## Prerequisites
 
 1. **Python 3.11+**
@@ -80,6 +130,8 @@ Pipeline stages: **Join sources → Collect active members → Migrate to target
 ---
 
 ## Installation
+
+> **Non-developers:** scroll up to [Guided setup (recommended)](#guided-setup-recommended) and run `install.bat` (Windows) or `./install.sh` (macOS / Linux). The manual steps below are for users who prefer configuring everything themselves.
 
 ```bash
 git clone https://github.com/manoochehri-iman/telegram-member-manager.git
@@ -213,6 +265,7 @@ python -m app.cli migrate --limit 5 --wait               # small live batch firs
 | Command | Description |
 |---|---|
 | `/start`, `/help` | Help and current mode (`LIVE` / `DRY-RUN`) |
+| `/setup` | Step-by-step guided onboarding menu (buttons) |
 | `/accounts` | Accounts, connection status, quotas, flood cooldowns |
 | `/sources` | Registered source groups and scan cursors |
 | `/target` | Current target group |
@@ -232,6 +285,7 @@ Only users listed in `ADMIN_IDS` can issue commands.
 ## CLI reference
 
 ```text
+python -m app.cli setup [--lang en|fa]                         # guided first-run wizard
 python -m app.cli login <phone> [--session-string "<STRING>"]  # interactive account login
 python -m app.cli list-accounts                                # account status
 python -m app.cli export-session <phone>                       # export StringSession

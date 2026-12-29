@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 
 from app.config import settings
@@ -45,6 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--wait", action="store_true")
 
+    setup = sub.add_parser("setup", help="Guided first-run setup wizard")
+    setup.add_argument("--lang", choices=("en", "fa"), default=None, help="Wizard language")
+
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
@@ -77,7 +81,13 @@ async def run_async(args: argparse.Namespace) -> int:
             await rt.stop()
         return 0
 
-    if args.cmd != "check" or settings.api_credentials_ok:
+    if args.cmd == "setup":
+        from app.setup_wizard import run_setup
+
+        lang = args.lang or ("fa" if "fa" in os.environ.get("LANG", "").lower() else "en")
+        return await run_setup(lang=lang)
+
+    if args.cmd not in ("reset-db", "bot") and (args.cmd != "check" or settings.api_credentials_ok):
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:

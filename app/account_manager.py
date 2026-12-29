@@ -215,9 +215,9 @@ class AccountPool:
             self._rr = itertools.cycle(list(self.clients))
             log.info("logged in account=%s phone=%s", acc.id, real_phone)
             return acc
-        finally:
-            # Keep the client connected for the running process; disconnect handled on shutdown.
-            pass
+        except Exception:
+            await client.disconnect()
+            raise
 
     async def export_session_string(self, account_id: int) -> str | None:
         client = self.client(account_id)
