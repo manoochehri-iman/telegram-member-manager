@@ -7,6 +7,7 @@ from typing import Any
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, types
 from aiogram.filters import Command, CommandObject
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.account_manager import AccountPool
 from app.config import settings
@@ -24,6 +25,8 @@ class AdminMiddleware(BaseMiddleware):
         if settings.admin_ids and (not user or user.id not in settings.admin_ids):
             if isinstance(event, types.Message):
                 await event.answer("⛔ شما مجوز استفاده از این ربات را ندارید.")
+            elif isinstance(event, types.CallbackQuery):
+                await event.answer("⛔ شما مجوز استفاده از این ربات را ندارید.", show_alert=True)
             return None
         return await handler(event, data)
 
@@ -40,6 +43,7 @@ class ControlBot:
         self.bot = Bot(token=settings.bot_token)
         self.dp = Dispatcher()
         self.dp.message.middleware(AdminMiddleware())
+        self.dp.callback_query.middleware(AdminMiddleware())
         self._register()
 
         async def notify(text: str) -> None:
@@ -51,6 +55,53 @@ class ControlBot:
 
         self.orch.notify = notify
 
+    # ── Guided in-bot onboarding ─────────────────────────────────────
+    def _setup_keyboard(self) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📡 وضعیت", callback_data="setup:status"),
+                InlineKeyboardButton(text="📥 منبع اضافه کن", callback_data="setup:source"),
+            ],
+            [
+                InlineKeyboardButton(text="🎯 مقصد تنظیم کن", callback_data="setup:target"),
+                InlineKeyboardButton(text="🔎 پیش‌نمایش جمع‌آوری", callback_data="setup:collect"),
+            ],
+            [
+                InlineKeyboardButton(text="🟢 چطور LIVE شود؟", callback_data="setup:live"),
+                InlineKeyboardButton(text="❌ پایان راهنما", callback_data="setup:cancel"),
+            ],
+        ])
+
+    def _setup_status_text(self) -> str:
+        accounts = self.db.list_accounts()
+        online = sum(1 for a in accounts if self.pool.client(a.id))
+        sources = self.db.list_chats("source")
+        target = self.db.get_target_chat()
+        stats = self.db.member_stats()
+        return (
+            f"🧭 راهنمای قدم‌به‌قدم | {mode_badge()}\n\n"
+            f"۱) اکانت متصل: {online} از {len(accounts)}\n"
+            + ("" if online else "   ← در ترمینال بزنید: python -m app.cli login <شماره>\n")
+            + f"۲) منبع: {len(sources)} گروه\n"
+            + f"۳) مقصد: {target.title if target else 'تنظیم نشده'}\n"
+            + f"۴) اعضای فعال پیداشده: {stats['total']}\n\n"
+            "یک گزینه را انتخاب کنید یا مرحلهٔ بعدی را دنبال نمایید 👇"
+        )
+
+    async def _setup_reply(
+        self,
+        event: types.Message | types.CallbackQuery,
+        text: str,
+        step: str | None = None,
+    ) -> None:
+        if step is not None:
+            self.db.set_flag("setup_step", step)
+        if isinstance(event, types.CallbackQuery):
+            await event.answer()
+            await event.message.answer(text, reply_markup=self._setup_keyboard())
+        else:
+            await event.answer(text, reply_markup=self._setup_keyboard())
+
     def _register(self) -> None:
         dp = self.dp
 
@@ -59,6 +110,7 @@ class ControlBot:
             text = (
                 f"🤖 پنل مدیریت اعضای تلگرام | {mode_badge()}\n\n"
                 "دستورات:\n"
+                "/setup — راهنمای قدم‌به‌قدم راه‌اندازی\n"
                 "/accounts — فهرست اکانت‌ها و وضعیت flooded/quota\n"
                 "/sources — گروه‌های منبع\n"
                 "/target — گروه مقصد\n"
@@ -223,6 +275,79 @@ class ControlBot:
                 lines.append(f"  #{j['id']} {j['kind']}: {j['status']} ({j['created_at']})")
             await msg.answer("\n".join(lines))
 
+        @dp.message(Command("setup"))
+        async def cmd_setup(msg: types.Message) -> None:
+            await self._setup_reply(msg, self._setup_status_text(), step="idle")
+
+        @dp.callback_query(F.data.startswith("setup:"))
+        async def cb_setup(cq: types.CallbackQuery) -> None:
+            action = (cq.data or "").split(":", 1)[-1]
+            if action == "status":
+                await self._setup_reply(cq, self._setup_status_text(), step="idle")
+            elif action == "source":
+                await self._setup_reply(
+                    cq,
+                    "📥 لینک دعوت، @یوزرنیم یا ID عددی گروه منبع را بفرستید\n"
+                    "(برای رد شدن /skip بفرستید)",
+                    step="source",
+                )
+            elif action == "target":
+                await self._setup_reply(
+                    cq,
+                    "🎯 لینک، @یوزرنیم یا ID عددی گروه مقصدِ خودتان را بفرستید\n"
+                    "(باید ادمین آن باشید؛ برای رد شدن /skip بفرستید)",
+                    step="target",
+                )
+            elif action == "collect":
+                if not self.db.list_chats("source"):
+                    await self._setup_reply(cq, "⚠️ هنوز منبعی ثبت نشده. ابتدا «منبع اضافه کن» را بزنید.", step="idle")
+                    return
+                try:
+                    results = await self.orch.collector.collect_all()
+                    stats = self.db.member_stats()
+                    events = sum(r.get("new_events", 0) for r in results)
+                    text = (
+                        f"🔎 پیش‌نمایش جمع‌آوری: {events} رویداد جدید | "
+                        f"{stats['total']} عضو فعال ذخیره شد\n"
+                        "هیچ کسی اضافه نشد 🛡️"
+                    )
+                except Exception as exc:
+                    text = f"⚠️ جمع‌آوری ناموفق بود: {exc}"
+                await self._setup_reply(cq, text, step="idle")
+            elif action == "live":
+                await self._setup_reply(
+                    cq,
+                    "🟢 برای فعال‌سازی واقعی:\n"
+                    "۱) در فایل .env خط ENABLE_REAL_ACTIONS=false را به true تغییر دهید\n"
+                    "۲) ربات را ریستارت کنید و /status را ببینید (باید 🟢 LIVE نشان دهد)\n"
+                    "۳) سپس با /migrate 5 یک تست کوچک بگیرید\n\n"
+                    "تا این کار را خودتان نکنید، ربات در حالت امن DRY-RUN می‌ماند.",
+                    step="idle",
+                )
+            elif action == "cancel":
+                await self._setup_reply(cq, "👋 راهنما بسته شد. هر وقت خواستید /setup بزنید.", step="")
+
+        @dp.message(F.text)
+        async def setup_text(msg: types.Message) -> None:
+            # Runs only after all command handlers; consumes replies inside guided setup.
+            step = self.db.get_flag("setup_step", "")
+            if step not in ("source", "target"):
+                return
+            text = (msg.text or "").strip()
+            if text in ("/skip", "/cancel", "❌ انصراف"):
+                await self._setup_reply(msg, "⏭️ رد شد. می‌توانید مرحلهٔ بعدی را انتخاب کنید:", step="idle")
+                return
+            try:
+                result = (
+                    await self.orch.add_source(text)
+                    if step == "source"
+                    else await self.orch.set_target(text)
+                )
+                next_step = "target" if step == "source" else "idle"
+                await self._setup_reply(msg, f"{result}\n\nمرحلهٔ بعدی را انتخاب کنید 👇", step=next_step)
+            except Exception as exc:
+                await self._setup_reply(msg, f"❌ خطا: {exc}", step=step)
+
     async def run(self) -> None:
         log.info("starting control bot")
         try:
@@ -232,4 +357,4 @@ class ControlBot:
 
 
 def dp_allowed() -> list[str]:
-    return ["message"]
+    return ["message", "callback_query"]
