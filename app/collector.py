@@ -47,7 +47,13 @@ class Collector:
         cutoff = utcnow() - timedelta(days=days)
         own_ids = self._own_user_ids()
 
-        entity = await client.get_entity(chat.entity_id)
+        try:
+            entity = await client.get_entity(chat.entity_id)
+        except ValueError:
+            # Entity cache is empty in a fresh process (e.g. after joining by invite).
+            # Refresh dialogs to populate it, then resolve by numeric ID again.
+            await client.get_dialogs(limit=None)
+            entity = await client.get_entity(chat.entity_id)
         cursor = chat.scan_cursor_id
         scanned = 0
         new_events = 0
@@ -65,7 +71,7 @@ class Collector:
             try:
                 async for msg in client.iter_messages(
                     entity,
-                    min_id=cursor or None,
+                    min_id=cursor,
                     limit=limit - scanned,
                 ):
                     if msg.date is not None and msg.date < cutoff:

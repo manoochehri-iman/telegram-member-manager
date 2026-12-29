@@ -161,6 +161,11 @@ async def run_async(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    # Windows consoles often default to cp1252, which cannot print Persian/emoji output.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     if len(sys.argv) == 2 and sys.argv[1] == "reset-db":
         parser.error("reset-db requires --yes")
