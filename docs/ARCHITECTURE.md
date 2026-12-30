@@ -47,6 +47,7 @@ flowchart LR
     rate_limiter["rate_limiter.py"]
     runtime["runtime.py"]
     safety["safety.py"]
+    session_lock["session_lock.py"]
     setup_wizard["setup_wizard.py"]
   __main__ --> bot
   __main__ --> runtime
@@ -54,6 +55,8 @@ flowchart LR
   account_manager --> db
   account_manager --> logging_setup
   account_manager --> models
+  account_manager --> permissions
+  account_manager --> session_lock
   bot --> account_manager
   bot --> config
   bot --> db

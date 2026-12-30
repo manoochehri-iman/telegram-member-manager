@@ -2,6 +2,7 @@
 .env
 *.session
 *.session-journal
+*.session.lock
 sessions/
 logs/
 *.log

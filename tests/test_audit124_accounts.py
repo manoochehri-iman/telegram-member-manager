@@ -179,6 +179,7 @@ class AccountLifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created[0].disconnected, 1)
         self.assertEqual(self.pool._pending, {})
         self.assertEqual(self.pool.clients, {})
+        self.assertEqual(self.pool._session_locks, {})
 
     async def test_login_replaces_and_closes_cached_client(self):
         acc = self.db.add_account("+989121234567", "login_session")
@@ -238,6 +239,7 @@ class AccountLifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.account_manager.TelegramClient", side_effect=factory):
             await self.pool.connect_account(self.db.get_account(acc.id))
         self.assertEqual(self.db.get_account(acc.id).status, "cooldown")
+        await self.pool.close()  # simulate a process restart releasing its session lock
 
         self.db.set_account_flood(acc.id, utcnow() - timedelta(seconds=1), "cooldown")
         restarted = AccountPool(self.db)
