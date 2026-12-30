@@ -137,10 +137,12 @@ python -m app.cli run [--limit N] [--wait]                     # full pipeline
 python -m app.cli mode [on|off|status]                         # LIVE / DRY-RUN toggle
 python -m app.cli pause | resume | stop                        # job control
 python -m app.cli backup [path]                                # WAL-consistent DB backup
+python -m app.cli purge-member <user_id> [--yes]               # hard-delete one member
+python -m app.cli purge-members [--older-than N] [--yes]       # hard-delete stale members
 python -m app.cli status | check | reset-db --yes | bot        # ops
 ```
 
-`--wait` blocks until the job finishes (useful in scripts). For headless use, export a `StringSession` and pass it to `login`.
+`--wait` blocks until the job finishes (useful in scripts). For headless use, export a `StringSession` and pass it to `login`. `purge-member` and `purge-members` only preview what would be deleted unless `--yes` is given.
 
 ## Configuration
 
@@ -157,6 +159,7 @@ Copy `.env.example` to `.env` (or let the wizard create it). Key settings:
 | `COLLECT_LOOKBACK_DAYS` | `30` | History scan window |
 | `JOIN_DELAY_SECONDS`, `ADD_DELAY_SECONDS` | `25`, `6` | Global anti-flood pacing |
 | `MAX_ADDS_PER_ACCOUNT_PER_HOUR` / `_DAY` | `20`, `80` | Per-account quotas |
+| `MEMBER_RETENTION_DAYS` | `90` | Purge member profiles/events/job items not seen for N days (`0` = keep until manual purge) |
 
 See `.env.example` for the full list (scan caps, jitter, `PeerFlood` cooldown, `FloodWait` threshold, log level).
 
@@ -168,6 +171,7 @@ See `.env.example` for the full list (scan caps, jitter, `PeerFlood` cooldown, `
 - **Anti-flood:** global and per-account delays with jitter, hourly/daily quotas, `FloodWait` handling, `PeerFlood` cooldowns with handoff between accounts, and permanent skips for privacy-restricted/deactivated users.
 - **Resumable:** SQLite in WAL mode stores accounts, chats, members, jobs, and job items. Interrupted migrations resume on the next `/migrate` or `/run`; `pause`/`resume`/`stop` survive restarts.
 - **Logs and local files:** console and rotating file logs redact phone numbers, `API_HASH`, bot tokens, and every invite-link form (including `joinchat` and `c/<id>/<hash>`); `.env`, sessions, `data/state.db`, and logs are restricted to the current OS user (POSIX `0600` / Windows NTFS owner-only ACL).
+- **Data minimization and retention:** only public profile fields needed for migration (user ID, username, name, activity score, source chat IDs) and activity events are stored — never phone numbers or message contents. Members not seen within `MEMBER_RETENTION_DAYS` (default 90) are purged automatically at bot startup and after each collection, together with their events and related job items. For deletion requests use `python -m app.cli purge-member <user_id> --yes`; `purge-members --older-than N --yes` removes older records. Both commands preview counts unless `--yes` is passed.
 
 ## Languages
 
@@ -182,7 +186,7 @@ Generated Mermaid sources are committed under `docs/`: `module_graph.mmd`, `flow
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v    # 73 tests
+python -m unittest discover -s tests -v    # full test suite
 python tools/build_exe.py                  # build dist/MemberManager.exe (needs pyinstaller==6.22.3)
 ```
 

@@ -498,6 +498,76 @@ class Database:
                 "UPDATE members SET excluded=1, exclude_reason=? WHERE user_id=?", (reason, user_id)
             )
 
+    def purge_member(self, user_id: int, *, dry_run: bool = False) -> dict[str, int]:
+        """Permanently delete one member and all related events and job items."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                exists = conn.execute(
+                    "SELECT 1 FROM members WHERE user_id=?", (user_id,)
+                ).fetchone() is not None
+                events = int(conn.execute(
+                    "SELECT COUNT(*) FROM member_events WHERE user_id=?", (user_id,)
+                ).fetchone()[0])
+                items = int(conn.execute(
+                    "SELECT COUNT(*) FROM job_items WHERE user_id=?", (user_id,)
+                ).fetchone()[0])
+                if dry_run:
+                    conn.rollback()
+                else:
+                    if exists:
+                        conn.execute("DELETE FROM members WHERE user_id=?", (user_id,))
+                    conn.execute("DELETE FROM member_events WHERE user_id=?", (user_id,))
+                    conn.execute("DELETE FROM job_items WHERE user_id=?", (user_id,))
+                    conn.commit()
+                return {"members": 1 if exists else 0, "events": events, "job_items": items}
+            except Exception:
+                conn.rollback()
+                raise
+
+    def purge_expired_members(self, retention_days: int, *, dry_run: bool = False) -> dict[str, int]:
+        """Delete members (and their events/job items) not seen within ``retention_days``."""
+        if retention_days <= 0:
+            raise ValueError("retention_days must be a positive integer")
+        cutoff = iso(utcnow() - timedelta(days=retention_days)) or ""
+        stale = "COALESCE(NULLIF(last_seen_at,''), collected_at) < ?"
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                members = int(conn.execute(
+                    f"SELECT COUNT(*) FROM members WHERE {stale}", (cutoff,)
+                ).fetchone()[0])
+                if members == 0:
+                    conn.rollback()
+                    return {"members": 0, "events": 0, "job_items": 0}
+                if dry_run:
+                    events = int(conn.execute(
+                        f"SELECT COUNT(*) FROM member_events WHERE user_id IN "
+                        f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                    ).fetchone()[0])
+                    items = int(conn.execute(
+                        f"SELECT COUNT(*) FROM job_items WHERE user_id IN "
+                        f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                    ).fetchone()[0])
+                    conn.rollback()
+                    return {"members": members, "events": events, "job_items": items}
+                events = int(conn.execute(
+                    f"DELETE FROM member_events WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                ).rowcount)
+                items = int(conn.execute(
+                    f"DELETE FROM job_items WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                ).rowcount)
+                deleted = int(conn.execute(
+                    f"DELETE FROM members WHERE {stale}", (cutoff,)
+                ).rowcount)
+                conn.commit()
+                return {"members": deleted, "events": events, "job_items": items}
+            except Exception:
+                conn.rollback()
+                raise
+
     def active_member_count(self, chat_db_id: int) -> int:
         """Number of distinct, non-excluded real users seen in one source chat."""
         with self.connect() as conn:

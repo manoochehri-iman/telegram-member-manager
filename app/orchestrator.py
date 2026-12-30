@@ -215,6 +215,7 @@ class Orchestrator:
                 if errors:
                     outcome = JobStatus.PARTIAL
                     outcome_error = redact("; ".join(errors))[:160]
+                self._purge_expired_members()
 
             if kind in (JobKind.FULL, JobKind.MIGRATE) and await self._stage_allowed():
                 try:
@@ -265,6 +266,22 @@ class Orchestrator:
 
     async def _stage_allowed(self) -> bool:
         return not should_stop(self.db) and await wait_while_paused(self.db)
+
+    def _purge_expired_members(self) -> None:
+        """Enforce MEMBER_RETENTION_DAYS after collection (0 disables automatic purge)."""
+        days = settings.member_retention_days
+        if days <= 0:
+            return
+        try:
+            removed = self.db.purge_expired_members(days)
+        except Exception as exc:
+            log.warning("retention purge failed: %s", safe_error(exc))
+            return
+        if removed["members"]:
+            log.info(
+                "retention purge removed %s members, %s events and %s job items older than %s days",
+                removed["members"], removed["events"], removed["job_items"], days,
+            )
 
     async def _join_sources(self) -> int:
         if not settings.enable_real_actions:

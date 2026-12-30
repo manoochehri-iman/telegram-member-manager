@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     peer_flood_cooldown_seconds: int = 1800
     flood_wait_max_sleep: int = 600
 
+    # Data retention (0 = disabled)
+    member_retention_days: int = 90
+
     # Runtime
     log_level: str = "INFO"
 
@@ -91,6 +94,13 @@ class Settings(BaseSettings):
     def _positive_lookback(cls, value: int) -> int:
         if value <= 0:
             raise ValueError("COLLECT_LOOKBACK_DAYS must be a positive integer")
+        return value
+
+    @field_validator("member_retention_days")
+    @classmethod
+    def _non_negative_retention(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("MEMBER_RETENTION_DAYS must be 0 (disabled) or a positive integer")
         return value
 
     @property
