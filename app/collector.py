@@ -44,6 +44,8 @@ class Collector:
             raise RuntimeError(f"Account {account.id} is not connected")
         days = settings.collect_lookback_days if lookback_days is None else lookback_days
         limit = settings.max_messages_per_chat if max_messages is None else max_messages
+        if days <= 0 or limit <= 0:
+            raise ValueError("lookback_days and max_messages must be positive")
         cutoff = utcnow() - timedelta(days=days)
         own_ids = self._own_user_ids()
 
@@ -133,8 +135,12 @@ class Collector:
 
             except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
                 wait = int(exc.seconds)
+                self.pool.mark_flood(account.id, wait)
                 if min_seen is not None:
                     self.db.update_scan_cursor(chat.id, min_seen)
+                    # Advance the local retry cursor too, otherwise the retry
+                    # restarts from the original min_id and re-scans old messages.
+                    cursor = min_seen
                 if wait > settings.flood_wait_max_sleep:
                     raise RuntimeError(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
                 log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
