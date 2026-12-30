@@ -101,7 +101,12 @@ class Settings(BaseSettings):
     @staticmethod
     def _resolve(value: str) -> Path:
         path = Path(value)
-        return path if path.is_absolute() else ROOT / path
+        if path.is_absolute():
+            return path
+        resolved = (ROOT / path).resolve()
+        if not resolved.is_relative_to(ROOT.resolve()):
+            raise ValueError("Configured path escapes the application directory")
+        return resolved
 
     @property
     def api_credentials_ok(self) -> bool:
