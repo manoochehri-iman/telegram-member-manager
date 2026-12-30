@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from app.account_manager import AccountPool
 from app.collector import Collector
@@ -63,9 +63,11 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(self.db.find_resumable_migration())
         mig = Migrator(self.db, self.pool, self.limiter)
-        with patch.object(settings, "enable_real_actions", True), patch(
-            "app.migrator.asyncio.sleep", side_effect=AssertionError("should not idle-wait")
-        ):
+        from app.account_manager import AccountPool
+
+        with patch.object(settings, "enable_real_actions", True), patch.object(
+            AccountPool, "check_admin", new=AsyncMock(return_value=True)
+        ), patch("app.migrator.asyncio.sleep", side_effect=AssertionError("should not idle-wait")):
             summary = await mig.run_job(job_id)
         self.assertEqual(summary["status"], "partial")
         self.assertEqual(summary["failed"], 1)
