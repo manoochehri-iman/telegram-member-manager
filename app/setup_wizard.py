@@ -17,7 +17,7 @@ from typing import Any
 
 from app.config import ROOT, settings
 from app.i18n import normalize_lang, t
-from app.logging_setup import get_logger, safe_error
+from app.logging_setup import get_logger, redact, safe_error
 from app.permissions import restrict_private_file
 from app.runtime import Runtime
 
@@ -113,9 +113,10 @@ async def verify_bot_token(token: str) -> tuple[bool, str]:
                 data = await resp.json()
         if data.get("ok"):
             return True, str(data["result"].get("username") or data["result"].get("first_name") or "OK")
-        return False, safe_error(str(data.get("description") or "Invalid token"))
+        return False, redact(str(data.get("description") or "Invalid token"))[:160]
     except Exception as exc:
-        return False, safe_error(exc)
+        # Telethon/aiohttp exceptions may embed the request URL (with the bot token).
+        return False, redact(f"{type(exc).__name__}: {exc}")[:160]
 
 
 class SetupWizard:
@@ -197,8 +198,9 @@ class SetupWizard:
             ok, info = await verify_bot_token(token)
             if not ok:
                 io.say("bot_verify_warn", info=info)
-            else:
-                io.say("bot_verified", name=info)
+                # Never persist an unverified token: the bot would fail at every start.
+                raise RuntimeError("Bot token verification failed")
+            io.say("bot_verified", name=info)
             self.updates["BOT_TOKEN"] = token
             self._save()
         else:
@@ -279,6 +281,9 @@ async def run_setup(lang: str = "en", rt: Runtime | None = None) -> int:
     except KeyboardInterrupt:
         io.say("interrupted")
         return 130
+    except RuntimeError as exc:
+        io.say("setup_error", error=safe_error(exc))
+        return 1
     finally:
         if owns_rt:
             await runtime.stop()
