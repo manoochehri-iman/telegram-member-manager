@@ -50,6 +50,12 @@ Build once with `python tools/build_exe.py` → `dist/MemberManager.exe` (≈8 M
 
 No credentials, `.env`, sessions, or chat data are embedded in the binary. The build script audits the exact payload and refuses to compile if anything resembling a real secret is found. Antivirus tools may flag unsigned PyInstaller binaries; building locally from source avoids trusting a third-party release.
 
+### Code signing (optional)
+
+`python tools/sign_exe.py --pfx path\to\cert.pfx` applies a SHA-256 Authenticode signature with an RFC 3161 timestamp and verifies the chain with `signtool /pa`. Set the certificate password in the `MM_SIGNING_PASSWORD` environment variable — never pass it as an argument or store it in git. A genuine **OV/EV code-signing certificate from a trusted CA** is required for Windows to show a trusted publisher; `signtool.exe` is fetched from Microsoft's pinned, SHA-256-verified `Microsoft.Windows.SDK.BuildTools` NuGet package.
+
+`python tools/sign_exe.py --self-signed` creates a local throwaway certificate and timestamped signature for testing only: the signature is cryptographically valid, but Windows still flags the publisher as untrusted. Certificate files (`*.pfx`, `*.cer`) and `.tools/` are git-ignored.
+
 ### Finish in Telegram
 
 The wizard collects `API_ID`/`API_HASH`, `BOT_TOKEN`, `ADMIN_IDS`, your local login code, and optional source/target groups. Every value is validated in place and written only to local `.env`; secrets are masked while typing and never echoed back. **DRY-RUN is enforced throughout setup** — it ends with a read-only collection preview.
@@ -174,11 +180,11 @@ Generated Mermaid sources are committed under `docs/`: `module_graph.mmd`, `flow
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v    # 46 tests
+python -m unittest discover -s tests -v    # 50 tests
 python tools/build_exe.py                  # build dist/MemberManager.exe (needs pyinstaller==6.22.3)
 ```
 
-Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `install.bat`, `install.sh`, `run.bat`.
+Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `tools/sign_exe.py`, `install.bat`, `install.sh`, `run.bat`.
 
 **One process per session file:** don't run the bot and a CLI command against the same Telethon `.session` at the same time; stop the bot first or the session DB may report `database is locked`.
 
