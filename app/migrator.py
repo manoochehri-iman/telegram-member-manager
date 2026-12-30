@@ -124,8 +124,8 @@ class Migrator:
                 if counts.get("running", 0) > 0:
                     await asyncio.sleep(1)
                     continue
-                if not any(counts.get(s, 0) for s in ("pending", "failed")):
-                    break  # All items processed; finish immediately.
+                if not any(counts.get(s, 0) for s in ("pending", "running")):
+                    break  # No work left; terminal failed items must not keep the job alive.
                 idle_checks += 1
                 # Wait briefly for cooldowns/quotas to free up; don't hang forever.
                 if idle_checks > 12:

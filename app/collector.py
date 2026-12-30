@@ -11,6 +11,7 @@ from telethon.tl.types import PeerUser
 
 from app.account_manager import AccountPool, classify_error
 from app.config import settings
+from app.control import is_paused, should_stop, wait_while_paused
 from app.db import Database
 from app.logging_setup import get_logger
 from app.models import AccountRecord, ChatRecord, MemberRecord, utcnow
@@ -68,6 +69,8 @@ class Collector:
         )
 
         while scanned < limit:
+            if should_stop(self.db) or not await wait_while_paused(self.db):
+                break
             min_seen: int | None = None
             batch_count = 0
             try:
@@ -76,6 +79,8 @@ class Collector:
                     min_id=cursor,
                     limit=limit - scanned,
                 ):
+                    if should_stop(self.db) or is_paused(self.db):
+                        break
                     if msg.date is not None and msg.date < cutoff:
                         break
                     scanned += 1
@@ -169,6 +174,8 @@ class Collector:
             return []
         results: list[dict[str, Any]] = []
         for chat in sources:
+            if should_stop(self.db) or not await wait_while_paused(self.db):
+                break
             acc = self.pool.pick("join")
             if not acc:
                 raise RuntimeError("No connected account available for collection")

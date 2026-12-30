@@ -497,7 +497,7 @@ class Database:
             row = conn.execute(
                 "SELECT j.* FROM jobs j WHERE j.kind='migrate' "
                 "AND j.status IN ('queued','running','paused','partial','stopped') "
-                "AND EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=j.id AND i.status IN ('pending','failed')) "
+                "AND EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=j.id AND i.status='pending') "
                 "ORDER BY j.id DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
