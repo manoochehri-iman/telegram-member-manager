@@ -130,6 +130,33 @@ class SetupFlowTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 settings.api_id, settings.api_hash, settings.bot_token, settings.admin_ids = old
 
+    async def test_unverified_bot_token_is_not_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text("ENABLE_REAL_ACTIONS=false\n", encoding="utf-8")
+            rt = SimpleNamespace(
+                db=SimpleNamespace(list_accounts=lambda: []),
+                pool=SimpleNamespace(),
+                orch=SimpleNamespace(lang="en"),
+            )
+            io = FakeIO(["2040", "c" * 32, "123456789:" + "C" * 35])
+            wizard = SetupWizard(io, rt)
+            wizard.env_path = env_path
+            from app.config import settings
+
+            old = (settings.api_id, settings.api_hash, settings.bot_token, settings.admin_ids)
+            try:
+                settings.api_id, settings.api_hash = 0, ""
+                settings.bot_token, settings.admin_ids = "", []
+                with patch("app.setup_wizard.verify_bot_token", AsyncMock(return_value=(False, "Unauthorized"))):
+                    with self.assertRaises(RuntimeError):
+                        await wizard.run()
+                text = env_path.read_text(encoding="utf-8")
+                self.assertNotIn("BOT_TOKEN=", text)
+                self.assertIn("ENABLE_REAL_ACTIONS=false", text)
+            finally:
+                settings.api_id, settings.api_hash, settings.bot_token, settings.admin_ids = old
+
     async def test_wizard_persian_language(self):
         io = FakeIO([], lang="fa")
         io.say("cancelled")
