@@ -181,6 +181,30 @@ class JobStatusAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PeerFlood", str(ctx.exception))
         self.assertEqual(self.client.calls, 1)
 
+    async def test_dry_run_migration_marks_parent_job_partial(self):
+        orch = Orchestrator(self.db, self.pool, self.limiter)
+        job_id = self.db.create_job(JobKind.MIGRATE)
+        with (
+            patch.object(settings, "enable_real_actions", False),
+            patch.object(AccountPool, "check_admin", new=AsyncMock(return_value=True)),
+        ):
+            await orch._execute(job_id, JobKind.MIGRATE)
+        job = self.db.get_job(job_id)
+        self.assertEqual(job["status"], "partial")
+        self.assertIn("DRY-RUN", job["error"])
+
+    async def test_join_stage_failure_marks_parent_job_partial(self):
+        orch = Orchestrator(self.db, self.pool, self.limiter)
+        job_id = self.db.create_job(JobKind.JOIN)
+        with (
+            patch.object(settings, "enable_real_actions", True),
+            patch.object(Joiner, "join", new=AsyncMock(side_effect=RuntimeError("join failed"))),
+        ):
+            await orch._execute(job_id, JobKind.JOIN)
+        job = self.db.get_job(job_id)
+        self.assertEqual(job["status"], "partial")
+        self.assertTrue(job["error"])
+
     async def test_set_live_mode_rejects_ambiguous_env_file(self):
         with tempfile.TemporaryDirectory() as td:
             env = Path(td) / ".env"
