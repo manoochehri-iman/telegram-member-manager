@@ -11,7 +11,7 @@ from app.config import settings
 from app.db import Database
 from app.i18n import t
 from app.joiner import Joiner, parse_chat_link
-from app.logging_setup import get_logger, safe_error
+from app.logging_setup import get_logger, redact, safe_error
 from app.migrator import Migrator
 from app.models import ChatKind, JobKind, JobStatus
 from app.rate_limiter import RateLimiter
@@ -119,7 +119,7 @@ class Orchestrator:
         )
         self.active_job_id = job_id
         self.active_task = asyncio.create_task(
-            self._execute(job_id, kind, limit=limit, lookback_days=lookback_days)
+            self._execute(job_id, kind, created_by=created_by, limit=limit, lookback_days=lookback_days)
         )
         return job_id
 
@@ -127,6 +127,7 @@ class Orchestrator:
         self,
         job_id: int,
         kind: JobKind,
+        created_by: int | None = None,
         limit: int | None = None,
         lookback_days: int | None = None,
     ) -> None:
@@ -152,7 +153,7 @@ class Orchestrator:
 
             if kind in (JobKind.FULL, JobKind.MIGRATE):
                 try:
-                    mig_job_id = self.migrator.create_job(limit=limit, created_by=self.active_job_id)
+                    mig_job_id = self.migrator.create_job(limit=limit, created_by=created_by)
                 except RuntimeError as exc:
                     await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
                 else:
@@ -173,9 +174,10 @@ class Orchestrator:
                 self.db.update_job(job_id, JobStatus.COMPLETED)
             await self._send(t(self.lang, "orch_job_finished", id=job_id))
         except Exception as exc:
-            log.exception("pipeline job=%s failed", job_id)
-            self.db.update_job(job_id, JobStatus.FAILED, str(exc))
-            await self._send(t(self.lang, "orch_job_failed", id=job_id, error=safe_error(exc)))
+            reason = redact(safe_error(exc))[:160]
+            log.error("pipeline job=%s failed: %s", job_id, reason)
+            self.db.update_job(job_id, JobStatus.FAILED, reason)
+            await self._send(t(self.lang, "orch_job_failed", id=job_id, error=reason))
         finally:
             self.active_task = None
             self.active_job_id = None
@@ -205,7 +207,7 @@ class Orchestrator:
                     self.db.remove_pending_chat(pending["link"])
                     count += 1
             except Exception as exc:
-                log.warning("pending join %s failed: %s", pending["link"], exc)
+                log.warning("pending join %s failed: %s", redact(pending["link"]), safe_error(exc))
 
         sources = self.db.list_chats("source")
         for chat in sources:

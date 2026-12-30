@@ -13,7 +13,7 @@ from app.account_manager import AccountPool
 from app.config import settings
 from app.db import Database
 from app.i18n import BOT_DEFAULT_LANG, normalize_lang, t
-from app.logging_setup import get_logger, safe_error
+from app.logging_setup import get_logger, redact, safe_error
 from app.models import JobKind
 from app.orchestrator import Orchestrator
 from app.safety import set_live_mode
@@ -240,7 +240,7 @@ class ControlBot:
                     )
                 )
                 if job.get("error"):
-                    lines.append(t(lang, "status_error", error=safe_error(job["error"])))
+                    lines.append(t(lang, "status_error", error=redact(job["error"])[:160]))
             stats = self.db.member_stats()
             lines.append(
                 t(
@@ -266,7 +266,7 @@ class ControlBot:
                     else t(lang, "account_offline")
                 )
                 lines.append(
-                    f"#{a.id} {a.phone} | {a.status} ({connected}) | "
+                    f"#{a.id} {redact(a.phone)} | {a.status} ({connected}) | "
                     f"today={a.adds_today} 1h={a.adds_last_hour} | flood_until={a.flood_until or '-'}"
                 )
             await msg.answer("\n".join(lines))
@@ -288,7 +288,7 @@ class ControlBot:
             if pending:
                 lines.append(t(lang, "sources_pending"))
                 for p in pending:
-                    lines.append(f"  {p['link']} ({p['kind']})")
+                    lines.append(f"  {redact(p['link'])} ({p['kind']})")
             await msg.answer("\n".join(lines))
 
         @dp.message(Command("target"))

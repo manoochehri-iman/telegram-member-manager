@@ -18,6 +18,7 @@ from typing import Any
 from app.config import ROOT, settings
 from app.i18n import normalize_lang, t
 from app.logging_setup import get_logger, safe_error
+from app.permissions import restrict_private_file
 from app.runtime import Runtime
 
 log = get_logger("setup")
@@ -83,10 +84,7 @@ def update_env_file(path: Path, updates: dict[str, str]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(out) + "\n")
         os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass  # Windows ignores POSIX mode bits
+        restrict_private_file(path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
