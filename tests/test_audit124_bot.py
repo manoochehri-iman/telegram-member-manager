@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, create_autospec, patch
+
+from aiogram import types
 
 from app.account_manager import AccountPool
 from app.bot import ControlBot, MAX_MESSAGE_LEN, split_message
@@ -59,6 +62,7 @@ class BotLongMessageTests(unittest.IsolatedAsyncioTestCase):
         for p in (p1, p2, p3):
             p.start()
             self.addCleanup(p.stop)
+        self.db.set_flag("lang:1001", "en")
         self.control = ControlBot(self.db, self.pool, self.orch)
 
     async def asyncTearDown(self) -> None:
@@ -79,6 +83,76 @@ class BotLongMessageTests(unittest.IsolatedAsyncioTestCase):
         # Each account row appears exactly once across chunks.
         for i in (0, 89, 179):
             self.assertEqual(joined.count(f"#{i + 1} "), 1)
+
+    def _callback_handler(self, name: str):
+        return next(h.callback for h in self.control.dp.callback_query.handlers if h.callback.__name__ == name)
+
+    def _fake_callback(self, data: str):
+        cq = create_autospec(types.CallbackQuery, instance=True)
+        cq.from_user = SimpleNamespace(id=1001)
+        cq.data = data
+        cq.answer = AsyncMock()
+        cq.message = SimpleNamespace(answer=AsyncMock())
+        return cq
+
+    async def test_double_click_on_setup_collect_runs_collection_once(self):
+        self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_collect(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return [{"new_events": 2}]
+
+        with patch.object(self.control.orch.collector, "collect_all", side_effect=slow_collect) as collect_mock:
+            handler = self._callback_handler("cb_setup")
+            first_cq = self._fake_callback("setup:collect")
+            second_cq = self._fake_callback("setup:collect")
+            first = asyncio.create_task(handler(first_cq))
+            await started.wait()
+            await handler(second_cq)
+            release.set()
+            await first
+
+        self.assertEqual(collect_mock.await_count, 1)
+        second_text = second_cq.message.answer.await_args.args[0]
+        warning = "⚠️ An operation is already running"
+        self.assertIn(warning, second_text)
+        first_text = first_cq.message.answer.await_args.args[0]
+        self.assertIn("2 new events", first_text)
+
+    async def test_unknown_or_expired_setup_callback_gets_controlled_answer(self):
+        handler = self._callback_handler("cb_setup")
+        cq = self._fake_callback("setup:expired_button")
+        await handler(cq)
+        cq.answer.assert_awaited_once()
+        cq.message.answer.assert_awaited_once()
+        self.assertIn("Guide closed", cq.message.answer.await_args.args[0])
+
+    async def test_repeated_addsource_command_is_rejected_while_first_runs(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_add(*_args, **_kwargs):
+            started.set()
+            await release.wait()
+            return "✅ Source added"
+
+        with patch.object(self.control.orch, "add_source", side_effect=slow_add) as add_mock:
+            handler = self._message_handler("cmd_add_source")
+            command = SimpleNamespace(args="@src")
+            first_msg = SimpleNamespace(from_user=SimpleNamespace(id=1001), answer=AsyncMock())
+            second_msg = SimpleNamespace(from_user=SimpleNamespace(id=1001), answer=AsyncMock())
+            first = asyncio.create_task(handler(first_msg, command))
+            await started.wait()
+            await handler(second_msg, command)
+            release.set()
+            await first
+
+        self.assertEqual(add_mock.await_count, 1)
+        warn_texts = [c.args[0] for c in second_msg.answer.await_args_list]
+        self.assertTrue(any("⚠️" in text and "already running" in text for text in warn_texts))
 
     async def test_notify_splits_long_orchestrator_messages(self):
         self.assertIsNotNone(self.orch.notify)
