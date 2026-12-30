@@ -3,24 +3,30 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import sys
 from logging.handlers import RotatingFileHandler
 
 from app.config import settings
+from app.permissions import restrict_private_file
 
 # Patterns for data that must never appear in logs or user-facing chat messages.
 _PHONE_RE = re.compile(r"(?<!\d)\+?\d[\d\s\-().]{7,}\d(?!\d)")
 _API_HASH_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])")
 _BOT_TOKEN_RE = re.compile(r"\b\d{5,12}:[A-Za-z0-9_-]{20,}\b")
-_INVITE_RE = re.compile(r"(t\.me/\+)[A-Za-z0-9_-]{8,}", re.IGNORECASE)
+_INVITE_RE = re.compile(
+    r"(t\.me/\+|t\.me/joinchat/|t\.me/c/\d+/)[A-Za-z0-9_-]{8,}", re.IGNORECASE
+)
+_INVITE_FIELD_RE = re.compile(
+    r"(?i)(invite[_-]?hash[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9_-]{8,}"
+)
 
 
 def redact(text: str) -> str:
-    """Mask phone numbers, API hashes, bot tokens and invite links in text."""
+    """Mask phone numbers, API hashes, bot tokens and every invite-link form."""
     out = _BOT_TOKEN_RE.sub("<bot_token>", str(text))
     out = _INVITE_RE.sub(r"\1<invite>", out)
+    out = _INVITE_FIELD_RE.sub(r"\1<invite>", out)
     out = _API_HASH_RE.sub("<api_hash>", out)
     out = _PHONE_RE.sub("<phone>", out)
     return out
@@ -37,7 +43,9 @@ class RedactingFilter(logging.Filter):
                 record.msg = redacted
                 record.args = ()
             if record.exc_info:
-                record.exc_text = redact(record.exc_text or "")
+                # Keep a redacted traceback instead of dropping diagnostics entirely.
+                formatted = record.exc_text or logging.Formatter().formatException(record.exc_info)
+                record.exc_text = redact(formatted)
                 record.exc_info = None
         except Exception:
             record.msg = "<log redaction error>"
@@ -71,19 +79,21 @@ def setup_logging() -> logging.Logger:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+    # Filters on a parent logger do NOT run for records emitted by child loggers
+    # (app.accounts, app.bot, ...). Attach to every handler so all output is redacted.
+    redacting = RedactingFilter()
     console = logging.StreamHandler(sys.stdout)
     console.setFormatter(fmt)
+    console.addFilter(redacting)
     root.addHandler(console)
 
     file_handler = RotatingFileHandler(
         log_file, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
     )
     file_handler.setFormatter(fmt)
+    file_handler.addFilter(redacting)
     root.addHandler(file_handler)
-    try:
-        os.chmod(log_file, 0o600)
-    except OSError:
-        pass  # Windows relies on NTFS ACLs instead of POSIX mode bits
+    restrict_private_file(log_file)
 
     # Silence noisy Telethon / aiohttp internals
     logging.getLogger("telethon").setLevel(logging.WARNING)

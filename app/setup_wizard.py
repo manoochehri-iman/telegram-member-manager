@@ -18,6 +18,7 @@ from typing import Any
 from app.config import ROOT, settings
 from app.i18n import normalize_lang, t
 from app.logging_setup import get_logger, safe_error
+from app.permissions import restrict_private_file
 from app.runtime import Runtime
 
 log = get_logger("setup")
@@ -83,10 +84,7 @@ def update_env_file(path: Path, updates: dict[str, str]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(out) + "\n")
         os.replace(tmp, path)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass  # Windows ignores POSIX mode bits
+        restrict_private_file(path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -179,6 +177,12 @@ class SetupWizard:
         io.say("banner")
         io.say("safety")
 
+        # Setup is always read-only: force DRY-RUN even if .env previously had LIVE.
+        self.updates["ENABLE_REAL_ACTIONS"] = "false"
+        self.updates["OWNED_TARGET_ONLY"] = "true"
+        self._save()
+        settings.enable_real_actions = False
+
         io.say("step_api")
         if not settings.api_credentials_ok:
             api_id = self._prompt_until_valid("api_id_prompt", self._validate_api_id)
@@ -207,10 +211,12 @@ class SetupWizard:
             self._save()
         io.say("admin_ok")
 
-        # Keep live execution off; switching to LIVE is an explicit later step.
-        self.updates.setdefault("ENABLE_REAL_ACTIONS", "false")
-        self.updates.setdefault("OWNED_TARGET_ONLY", "true")
-        self._save()
+        if (
+            settings.api_credentials_ok
+            and hasattr(self.rt.pool, "load_all")
+            and not getattr(self.rt.pool, "clients", None)
+        ):
+            await self.rt.pool.load_all()
 
         io.say("step_login")
         if not self.rt.db.list_accounts():
@@ -265,8 +271,8 @@ async def run_setup(lang: str = "en", rt: Runtime | None = None) -> int:
     owns_rt = rt is None
     runtime = rt or Runtime()
     try:
-        if owns_rt:
-            # Credentials may be filled during the wizard, so do not fail fast here.
+        if owns_rt and settings.api_credentials_ok:
+            # Never touch Telethon sessions before real API credentials exist.
             await runtime.pool.load_all()
         wizard = SetupWizard(io, runtime)
         return await wizard.run()

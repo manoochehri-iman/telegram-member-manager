@@ -7,7 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from telethon import errors
 from telethon.tl.types import PeerChannel, PeerUser
@@ -68,6 +68,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.db.upsert_chat(-100999, title="Target", username="tgt", kind="target")
         self.chat = self.db.get_chat(-100123)
         self.patches = [
+            patch.object(AccountPool, "check_admin", new=AsyncMock(return_value=True)),
             patch.object(settings, "jitter_seconds", 0),
             patch.object(settings, "add_delay_seconds", 0),
             patch.object(settings, "per_account_add_delay_seconds", 0),

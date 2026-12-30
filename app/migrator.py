@@ -79,6 +79,24 @@ class Migrator:
         log.info("created migration job=%s with %s members -> %s", job_id, len(members), target.title)
         return job_id
 
+    async def _target_is_owned(self, target_id: int) -> bool:
+        """Confirm at migration time that a connected account still administers the target."""
+        for acc in self.db.list_accounts():
+            client = self.pool.client(acc.id)
+            if not client:
+                continue
+            try:
+                try:
+                    entity = await client.get_entity(target_id)
+                except ValueError:
+                    await client.get_dialogs(limit=None)
+                    entity = await client.get_entity(target_id)
+            except Exception:
+                continue
+            if await self.pool.check_admin(acc.id, entity):
+                return True
+        return False
+
     async def run_job(self, job_id: int) -> dict[str, Any]:
         job = self.db.get_job(job_id)
         if not job:
@@ -99,6 +117,12 @@ class Migrator:
                 )
             self.db.update_job(job_id, JobStatus.PARTIAL, "DRY-RUN: no members were added")
             return {"job_id": job_id, "dry_run": True, "would_add": total}
+
+        if settings.owned_target_only and not await self._target_is_owned(target_id):
+            reason = "Target group is not administered by any connected account"
+            log.error("job=%s aborted: %s", job_id, reason)
+            self.db.update_job(job_id, JobStatus.FAILED, reason)
+            return {"job_id": job_id, "status": JobStatus.FAILED, "error": reason}
 
         self.db.requeue_job_items(job_id)
         self.db.update_job(job_id, JobStatus.RUNNING)

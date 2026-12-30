@@ -8,7 +8,7 @@ import os
 import sys
 
 from app.config import settings
-from app.logging_setup import get_logger, safe_error, setup_logging
+from app.logging_setup import get_logger, redact, safe_error, setup_logging
 from app.models import JobKind
 from app.runtime import Runtime
 
@@ -156,16 +156,17 @@ async def run_async(args: argparse.Namespace) -> int:
             while rt.orch.is_running:
                 await asyncio.sleep(1)
             job = rt.db.latest_job()
-            print(f"Finished: {job}")
+            print(f"Finished: {redact(job)}")
         return 0
 
     if args.cmd == "status":
         job = rt.db.latest_job()
+        target = rt.db.get_target_chat()
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
-        print("source chats:", len(rt.db.list_chats("source")), "target:", rt.db.get_target_chat())
+        print("source chats:", len(rt.db.list_chats("source")), "target:", redact(target.title or target.entity_id) if target else "NOT SET")
         print("members:", rt.db.member_stats())
-        print("last job:", job)
+        print("last job:", redact(job))
         if job:
             print("item counts:", rt.db.job_counts(job["id"]))
         return 0
