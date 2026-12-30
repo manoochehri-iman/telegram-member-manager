@@ -116,7 +116,13 @@ class Migrator:
                     (job_id,),
                 )
             self.db.update_job(job_id, JobStatus.PARTIAL, "DRY-RUN: no members were added")
-            return {"job_id": job_id, "dry_run": True, "would_add": total}
+            return {
+                "job_id": job_id,
+                "status": JobStatus.PARTIAL,
+                "error": "DRY-RUN: no members were added",
+                "dry_run": True,
+                "would_add": total,
+            }
 
         if settings.owned_target_only and not await self._target_is_owned(target_id):
             reason = "Target group is not administered by any connected account"
@@ -128,13 +134,21 @@ class Migrator:
         self.db.update_job(job_id, JobStatus.RUNNING)
         last_account: int | None = None
         abort_error: str | None = None
+        stop_reason: str | None = None
         idle_checks = 0
         no_account_rounds = 0
 
         while True:
+            if not settings.enable_real_actions:
+                self.db.requeue_job_items(job_id)
+                self.db.update_job(job_id, JobStatus.PARTIAL, "DRY-RUN: real actions disabled")
+                log.info("job=%s stopped: DRY-RUN enabled", job_id)
+                break
+
             if self.db.stop_requested:
                 self.db.requeue_job_items(job_id)
-                self.db.update_job(job_id, JobStatus.STOPPED)
+                stop_reason = "Stopped by operator"
+                self.db.update_job(job_id, JobStatus.STOPPED, stop_reason)
                 log.info("job=%s stopped by operator", job_id)
                 break
 
@@ -175,6 +189,11 @@ class Migrator:
             self.db.claim_job_item(item_id, acc.id)
             last_account = acc.id
             await self.limiter.acquire(acc.id, "add")
+            if not settings.enable_real_actions:
+                self.db.requeue_job_items(job_id)
+                stop_reason = "DRY-RUN: real actions disabled"
+                self.db.update_job(job_id, JobStatus.PARTIAL, stop_reason)
+                break
 
             try:
                 client = self.pool.client(acc.id)
@@ -199,7 +218,7 @@ class Migrator:
                     ))
                 self.db.finish_job_item(item_id, ItemStatus.DONE)
                 self.pool.note_action(acc.id, is_add=True)
-                self.db.log_event("INFO", "migrate", f"added user={user_id} via account={acc.id}", {"job": job_id})
+                self.db.log_event("INFO", "migrate", f"invite sent via account={acc.id}", {"job": job_id})
             except errors.UserAlreadyParticipantError:
                 self.db.finish_job_item(item_id, ItemStatus.DONE)
             except errors.PeerFloodError:
@@ -207,7 +226,10 @@ class Migrator:
                 pool.mark_flood(acc.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
                 self.limiter.note_flood(acc.id, settings.peer_flood_cooldown_seconds)
                 self.db.finish_job_item(item_id, ItemStatus.PENDING, "peer_flood")
-                log.warning("peer flood on account=%s, item=%s requeued immediately", acc.id, item_id)
+                # Never rotate accounts to continue a PeerFlood-restricted operation.
+                stop_reason = "PeerFlood limit; stopping job (resumable)"
+                log.warning("peer flood on account=%s, item=%s; job stopped", acc.id, item_id)
+                break
             except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
                 wait = int(exc.seconds)
                 self.pool.mark_flood(acc.id, wait)
@@ -216,12 +238,14 @@ class Migrator:
                     self.db.finish_job_item(item_id, ItemStatus.PENDING, f"flood_wait:{wait}", utcnow() + timedelta(seconds=60))
                 else:
                     self.db.finish_job_item(item_id, ItemStatus.PENDING, f"flood_wait:{wait}", utcnow() + timedelta(seconds=wait + 2))
-                log.info("flood wait %ss on account=%s, item=%s rescheduled", wait, acc.id, item_id)
+                stop_reason = f"FloodWait ({wait}s); stopping job (resumable)"
+                log.info("flood wait %ss on account=%s, item=%s; job stopped", wait, acc.id, item_id)
+                break
             except PERMANENT_USER_ERRORS as exc:
                 reason = classify_error(exc)
                 self.db.finish_job_item(item_id, ItemStatus.SKIPPED, reason)
                 self.db.exclude_member(user_id, reason)
-                log.info("user=%s skipped (%s)", user_id, reason)
+                log.info("item=%s skipped (%s)", item_id, reason)
             except PERMANENT_CHAT_ERRORS as exc:
                 reason = classify_error(exc)
                 self.db.finish_job_item(item_id, ItemStatus.FAILED, reason)
@@ -229,6 +253,7 @@ class Migrator:
                 log.error("aborting job=%s: %s", job_id, abort_error)
                 break
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 attempts = int(item.get("attempts", 0)) + 1
                 if attempts < 3:
@@ -242,13 +267,20 @@ class Migrator:
         counts = self.db.job_counts(job_id)
         if abort_error:
             status = JobStatus.FAILED
+            error = abort_error
         elif self.db.stop_requested:
             status = JobStatus.STOPPED
+            error = stop_reason or "Stopped by operator"
+        elif stop_reason:
+            status = JobStatus.PARTIAL
+            error = stop_reason
         elif counts.get("failed", 0) > 0 or counts.get("pending", 0) > 0:
             status = JobStatus.PARTIAL
+            error = "Some items remain unfinished"
         else:
             status = JobStatus.COMPLETED
-        self.db.update_job(job_id, status, abort_error)
-        summary = {"job_id": job_id, "status": status, **counts, "error": abort_error}
+            error = None
+        self.db.update_job(job_id, status, error)
+        summary = {"job_id": job_id, "status": status, **counts, "error": error}
         log.info("job=%s finished: %s", job_id, summary)
         return summary

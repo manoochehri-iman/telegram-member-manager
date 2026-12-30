@@ -46,6 +46,8 @@ def set_live_mode(enabled: bool, *, env_path: Path | None = None) -> bool:
         if out and out[-1].strip():
             out.append("")
         out.append(f"ENABLE_REAL_ACTIONS={value}")
+    if sum(1 for line in out if _KEY.match(line)) != 1:
+        raise ValueError("Ambiguous ENABLE_REAL_ACTIONS configuration in .env")
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".env.", dir=str(path.parent))
@@ -57,6 +59,10 @@ def set_live_mode(enabled: bool, *, env_path: Path | None = None) -> bool:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        persisted = [line.strip() for line in fh if _KEY.match(line)]
+    if persisted != [f"ENABLE_REAL_ACTIONS={value}"]:
+        raise RuntimeError("Could not verify ENABLE_REAL_ACTIONS in .env")
     restrict_private_file(path)
 
     settings.enable_real_actions = enabled

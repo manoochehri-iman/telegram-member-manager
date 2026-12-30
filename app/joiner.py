@@ -8,7 +8,7 @@ from typing import Any
 
 from telethon import errors, functions
 
-from app.account_manager import AccountPool, classify_error
+from app.account_manager import AccountPool, FloodStop, classify_error
 from app.config import settings
 from app.db import Database
 from app.logging_setup import get_logger
@@ -98,13 +98,15 @@ class Joiner:
                     log.warning("DRY-RUN resolve failed for %s: %s", ref.label, exc)
             return None, None
 
-        last_error: Exception | None = None
         for _ in range(max(1, len(self.db.list_accounts()) * 2)):
             acc = self.pool.pick("join")
             if not acc:
                 raise RuntimeError("No eligible account available for joining (check cooldowns/quotas)")
             client = self.pool.client(acc.id)
             await self.limiter.acquire(acc.id, "join")
+            if not settings.enable_real_actions:
+                log.info("DRY-RUN enabled while waiting; join skipped: %s (%s)", ref.label, kind)
+                return None, None
             try:
                 if ref.mode == "invite":
                     updates = await client(functions.messages.ImportChatInviteRequest(str(ref.value)))
@@ -169,19 +171,17 @@ class Joiner:
                 wait = int(exc.seconds)
                 self.pool.mark_flood(acc.id, wait)
                 self.limiter.note_flood(acc.id, wait)
-                last_error = exc
-                if wait > settings.flood_wait_max_sleep:
-                    raise RuntimeError(f"Long FloodWait ({wait}s) on account={acc.id}") from exc
-                log.info("flood wait %ss on account=%s, trying another account", wait, acc.id)
+                # Stop safely instead of rotating accounts to bypass a platform limit.
+                raise FloodStop(f"FloodWait ({wait}s) on account={acc.id}; operation stopped") from exc
 
             except errors.PeerFloodError as exc:
                 self.pool.mark_flood(acc.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
-                last_error = exc
-                log.warning("peer flood on account=%s, switching account", acc.id)
+                raise FloodStop("PeerFlood limit reached; operation stopped") from exc
 
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 log.error("join failed for %s on account=%s: %s", ref.label, acc.id, reason)
                 raise
 
-        raise RuntimeError(f"Could not join {ref.label}: {last_error}")
+        raise RuntimeError(f"Could not join {ref.label}: no eligible account completed the join")

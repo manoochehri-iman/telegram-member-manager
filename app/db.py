@@ -16,6 +16,8 @@ from app.models import AccountRecord, ChatRecord, MemberRecord, iso, parse_dt, u
 
 log = get_logger("db")
 
+SCHEMA_VERSION = 1
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,19 +139,50 @@ class Database:
     def connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.path, timeout=30.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=30000")
-        conn.execute("PRAGMA foreign_keys=ON")
         try:
+            conn.execute("PRAGMA busy_timeout=30000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
             yield conn
         finally:
             conn.close()
 
     def _init(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA)
+        try:
+            with self.connect() as conn:
+                check = conn.execute("PRAGMA quick_check").fetchone()[0]
+                if check != "ok":
+                    raise RuntimeError("Database file failed integrity check")
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"Database schema version {version} is newer than supported {SCHEMA_VERSION}"
+                    )
+                conn.executescript(SCHEMA)
+                if version == 0:
+                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except sqlite3.DatabaseError as exc:
+            raise RuntimeError("Database file is corrupt or unreadable") from exc
         restrict_private_dir(self.path.parent)
         restrict_private_file(self.path)
+
+    def backup(self, dest: str | Path) -> Path:
+        """Create a WAL-consistent backup using SQLite's online backup API."""
+        target = Path(dest)
+        if target.resolve() == self.path.resolve():
+            raise ValueError("Backup path must differ from the database path")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as src:
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise RuntimeError("Backup failed integrity check")
+            finally:
+                dst.close()
+        restrict_private_dir(target.parent)
+        restrict_private_file(target)
+        return target
 
     # ── Pending (unresolved / dry-run) chats ─────────────────────────
     def add_pending_chat(self, link: str, kind: str = "source") -> None:
@@ -378,49 +411,56 @@ class Database:
         """Insert a unique activity event and update aggregated member row. Returns True if new."""
         now = iso(utcnow()) or ""
         with self.connect() as conn:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO member_events"
-                "(user_id, chat_id, message_id, message_date, account_id) VALUES (?, ?, ?, ?, ?)",
-                (user_id, chat_db_id, message_id, iso(message_date), account_id),
-            )
-            is_new = cur.rowcount > 0
-            if not is_new:
-                return False
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO member_events"
+                    "(user_id, chat_id, message_id, message_date, account_id) VALUES (?, ?, ?, ?, ?)",
+                    (user_id, chat_db_id, message_id, iso(message_date), account_id),
+                )
+                is_new = cur.rowcount > 0
+                if not is_new:
+                    conn.commit()
+                    return False
 
-            if member is not None:
-                conn.execute(
-                    "INSERT INTO members(user_id, username, first_name, last_name, is_bot, "
-                    "activity_score, last_seen_at, sources, collected_at) "
-                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) "
-                    "ON CONFLICT(user_id) DO UPDATE SET "
-                    "username=COALESCE(excluded.username, members.username), "
-                    "first_name=COALESCE(excluded.first_name, members.first_name), "
-                    "last_name=COALESCE(excluded.last_name, members.last_name), "
-                    "is_bot=excluded.is_bot, "
-                    "activity_score=members.activity_score + 1, "
-                    "last_seen_at=MAX(COALESCE(members.last_seen_at,''), excluded.last_seen_at), "
-                    "sources=CASE WHEN EXISTS (SELECT 1 FROM json_each(members.sources) WHERE value=?) "
-                    "THEN members.sources ELSE json_insert(members.sources, '$[#]', ?) END",
-                    (
-                        member.user_id,
-                        member.username,
-                        member.first_name,
-                        member.last_name,
-                        int(member.is_bot),
-                        iso(message_date),
-                        json.dumps([chat_db_id]),
-                        now,
-                        chat_db_id,
-                        chat_db_id,
-                    ),
-                )
-            else:
-                conn.execute(
-                    "UPDATE members SET activity_score=activity_score + 1, "
-                    "last_seen_at=MAX(COALESCE(last_seen_at,''), ?) WHERE user_id=?",
-                    (iso(message_date), user_id),
-                )
-            return True
+                if member is not None:
+                    conn.execute(
+                        "INSERT INTO members(user_id, username, first_name, last_name, is_bot, "
+                        "activity_score, last_seen_at, sources, collected_at) "
+                        "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) "
+                        "ON CONFLICT(user_id) DO UPDATE SET "
+                        "username=COALESCE(excluded.username, members.username), "
+                        "first_name=COALESCE(excluded.first_name, members.first_name), "
+                        "last_name=COALESCE(excluded.last_name, members.last_name), "
+                        "is_bot=excluded.is_bot, "
+                        "activity_score=members.activity_score + 1, "
+                        "last_seen_at=MAX(COALESCE(members.last_seen_at,''), excluded.last_seen_at), "
+                        "sources=CASE WHEN EXISTS (SELECT 1 FROM json_each(members.sources) WHERE value=?) "
+                        "THEN members.sources ELSE json_insert(members.sources, '$[#]', ?) END",
+                        (
+                            member.user_id,
+                            member.username,
+                            member.first_name,
+                            member.last_name,
+                            int(member.is_bot),
+                            iso(message_date),
+                            json.dumps([chat_db_id]),
+                            now,
+                            chat_db_id,
+                            chat_db_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE members SET activity_score=activity_score + 1, "
+                        "last_seen_at=MAX(COALESCE(last_seen_at,''), ?) WHERE user_id=?",
+                        (iso(message_date), user_id),
+                    )
+                conn.commit()
+                return True
+            except Exception:
+                conn.rollback()
+                raise
 
     def list_members(
         self,
@@ -479,12 +519,22 @@ class Database:
             return {k: (row[k] or 0) for k in ("total", "bots", "excluded", "events")}
 
     # ── Jobs ─────────────────────────────────────────────────────────
-    def create_job(self, kind: str, payload: dict[str, Any] | None = None, created_by: int | None = None) -> int:
+    def create_job(
+        self,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        created_by: int | None = None,
+        status: str = "queued",
+    ) -> int:
         now = iso(utcnow()) or ""
         with self.connect() as conn:
             cur = conn.execute(
-                "INSERT INTO jobs(kind, status, payload, created_by, created_at) VALUES (?, 'queued', ?, ?, ?)",
-                (kind, json.dumps(payload or {}, ensure_ascii=False), created_by, now),
+                "INSERT INTO jobs(kind, status, payload, created_by, created_at, started_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    kind, status, json.dumps(payload or {}, ensure_ascii=False),
+                    created_by, now, now if status == "running" else None,
+                ),
             )
             return int(cur.lastrowid)
 

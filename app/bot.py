@@ -64,6 +64,34 @@ def mode_badge() -> str:
     return "🟢 LIVE" if settings.enable_real_actions else "🔒 DRY-RUN"
 
 
+MAX_MESSAGE_LEN = 4096
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
+    """Split text into Telegram-sized chunks, preferring line boundaries."""
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        candidate = line if not current else current + "\n" + line
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        while len(line) > limit:
+            chunks.append(line[:limit])
+            line = line[limit:]
+        current = line
+    if current or not chunks:
+        chunks.append(current)
+    return chunks
+
+
 class ControlBot:
     def __init__(self, db: Database, pool: AccountPool, orch: Orchestrator) -> None:
         self.db = db
@@ -71,16 +99,20 @@ class ControlBot:
         self.orch = orch
         self.bot = Bot(token=settings.bot_token)
         self.dp = Dispatcher()
+        # Serializes state-changing setup actions so a double click cannot run two.
+        self._action_lock = asyncio.Lock()
         self.dp.message.middleware(AdminMiddleware(db))
         self.dp.callback_query.middleware(AdminMiddleware(db))
         self._register()
 
         async def notify(text: str) -> None:
             for admin_id in settings.admin_ids:
-                try:
-                    await self.bot.send_message(admin_id, text)
-                except Exception as exc:
-                    log.warning("notify admin=%s failed: %s", admin_id, exc)
+                for chunk in split_message(text):
+                    try:
+                        await self.bot.send_message(admin_id, chunk)
+                    except Exception as exc:
+                        log.warning("notify admin=%s failed: %s", admin_id, exc)
+                        break
 
         self.orch.notify = notify
         self.orch.lang = self._lang(settings.admin_ids[0] if settings.admin_ids else None)
@@ -269,7 +301,8 @@ class ControlBot:
                     f"#{a.id} {redact(a.phone)} | {a.status} ({connected}) | "
                     f"today={a.adds_today} 1h={a.adds_last_hour} | flood_until={a.flood_until or '-'}"
                 )
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("sources"))
         async def cmd_sources(msg: types.Message) -> None:
@@ -289,7 +322,8 @@ class ControlBot:
                 lines.append(t(lang, "sources_pending"))
                 for p in pending:
                     lines.append(f"  {redact(p['link'])} ({p['kind']})")
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("target"))
         async def cmd_target(msg: types.Message) -> None:
@@ -310,15 +344,16 @@ class ControlBot:
                 await msg.answer(t(lang, "usage_addsource"))
                 return
             self.orch.lang = lang
-            if self.orch.is_running:
+            if self.orch.is_running or self._action_lock.locked():
                 await msg.answer(t(lang, "warn_prefix", error=t(lang, "orch_already_running")))
                 return
-            await msg.answer(t(lang, "processing_source"))
-            try:
-                result = await self.orch.add_source(command.args.strip())
-                await msg.answer(result)
-            except Exception as exc:
-                await msg.answer(t(lang, "err_prefix", error=safe_error(exc)))
+            async with self._action_lock:
+                await msg.answer(t(lang, "processing_source"))
+                try:
+                    result = await self.orch.add_source(command.args.strip())
+                    await msg.answer(result)
+                except Exception as exc:
+                    await msg.answer(t(lang, "err_prefix", error=safe_error(exc)))
 
         @dp.message(Command("settarget"))
         async def cmd_set_target(msg: types.Message, command: CommandObject) -> None:
@@ -327,15 +362,16 @@ class ControlBot:
                 await msg.answer(t(lang, "usage_settarget"))
                 return
             self.orch.lang = lang
-            if self.orch.is_running:
+            if self.orch.is_running or self._action_lock.locked():
                 await msg.answer(t(lang, "warn_prefix", error=t(lang, "orch_already_running")))
                 return
-            await msg.answer(t(lang, "processing_target"))
-            try:
-                result = await self.orch.set_target(command.args.strip())
-                await msg.answer(result)
-            except Exception as exc:
-                await msg.answer(t(lang, "err_prefix", error=safe_error(exc)))
+            async with self._action_lock:
+                await msg.answer(t(lang, "processing_target"))
+                try:
+                    result = await self.orch.set_target(command.args.strip())
+                    await msg.answer(result)
+                except Exception as exc:
+                    await msg.answer(t(lang, "err_prefix", error=safe_error(exc)))
 
         @dp.message(Command("collect"))
         async def cmd_collect(msg: types.Message, command: CommandObject) -> None:
@@ -402,7 +438,8 @@ class ControlBot:
             ]
             for j in jobs:
                 lines.append(f"  #{j['id']} {j['kind']}: {j['status']} ({j['created_at']})")
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("setup"))
         async def cmd_setup(msg: types.Message) -> None:
@@ -423,7 +460,7 @@ class ControlBot:
                 self.db.set_flag("setup_step", "lang")
                 await self._setup_reply(cq, t(lang, "setup_lang_ask"), step="lang", lang=lang)
             elif action == "collect":
-                if self.orch.is_running:
+                if self.orch.is_running or self._action_lock.locked():
                     await cq.answer()
                     await self._setup_reply(
                         cq,
@@ -434,13 +471,14 @@ class ControlBot:
                 if not self.db.list_chats("source"):
                     await self._setup_reply(cq, t(lang, "setup_need_source"), step="idle", lang=lang)
                     return
-                try:
-                    results = await self.orch.collector.collect_all()
-                    stats = self.db.member_stats()
-                    events = sum(r.get("new_events", 0) for r in results)
-                    text = t(lang, "setup_preview", events=events, total=stats["total"])
-                except Exception as exc:
-                    text = t(lang, "warn_prefix", error=safe_error(exc))
+                async with self._action_lock:
+                    try:
+                        results = await self.orch.collector.collect_all()
+                        stats = self.db.member_stats()
+                        events = sum(r.get("new_events", 0) for r in results)
+                        text = t(lang, "setup_preview", events=events, total=stats["total"])
+                    except Exception as exc:
+                        text = t(lang, "warn_prefix", error=safe_error(exc))
                 await self._setup_reply(cq, text, step="idle", lang=lang)
             elif action == "live":
                 self.db.set_flag("setup_step", "idle")
@@ -448,6 +486,9 @@ class ControlBot:
                 await cq.answer()
                 await cq.message.answer(text, reply_markup=self._mode_keyboard(lang, settings.enable_real_actions))
             elif action == "cancel":
+                await self._setup_reply(cq, t(lang, "setup_closed"), step="", lang=lang)
+            else:
+                # Stale/unknown setup button: always answer the callback with a controlled message.
                 await self._setup_reply(cq, t(lang, "setup_closed"), step="", lang=lang)
 
         @dp.message(F.text)
@@ -474,27 +515,28 @@ class ControlBot:
                 await self._setup_reply(msg, t(code, "setup_lang_ok", lang=code), step="idle", lang=code)
                 return
             self.orch.lang = lang
-            if self.orch.is_running:
+            if self.orch.is_running or self._action_lock.locked():
                 await self._setup_reply(
                     msg,
                     t(lang, "warn_prefix", error=t(lang, "orch_already_running")),
                     step=step, lang=lang,
                 )
                 return
-            try:
-                result = (
-                    await self.orch.add_source(text)
-                    if step == "source"
-                    else await self.orch.set_target(text)
-                )
-                next_step = "target" if step == "source" else "idle"
-                await self._setup_reply(
-                    msg, f"{result}\n\n{t(lang, 'setup_next')}", step=next_step, lang=lang
-                )
-            except Exception as exc:
-                await self._setup_reply(
-                    msg, t(lang, "setup_error", error=safe_error(exc)), step=step, lang=lang
-                )
+            async with self._action_lock:
+                try:
+                    result = (
+                        await self.orch.add_source(text)
+                        if step == "source"
+                        else await self.orch.set_target(text)
+                    )
+                    next_step = "target" if step == "source" else "idle"
+                    await self._setup_reply(
+                        msg, f"{result}\n\n{t(lang, 'setup_next')}", step=next_step, lang=lang
+                    )
+                except Exception as exc:
+                    await self._setup_reply(
+                        msg, t(lang, "setup_error", error=safe_error(exc)), step=step, lang=lang
+                    )
 
     async def run(self) -> None:
         log.info("starting control bot")

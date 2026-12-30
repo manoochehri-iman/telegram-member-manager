@@ -86,6 +86,13 @@ class Settings(BaseSettings):
             return [int(x.strip()) for x in value.replace(";", ",").split(",") if x.strip()]
         return value
 
+    @field_validator("collect_lookback_days")
+    @classmethod
+    def _positive_lookback(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("COLLECT_LOOKBACK_DAYS must be a positive integer")
+        return value
+
     @property
     def db_file(self) -> Path:
         return self._resolve(self.db_path)
@@ -101,7 +108,12 @@ class Settings(BaseSettings):
     @staticmethod
     def _resolve(value: str) -> Path:
         path = Path(value)
-        return path if path.is_absolute() else ROOT / path
+        if path.is_absolute():
+            return path
+        resolved = (ROOT / path).resolve()
+        if not resolved.is_relative_to(ROOT.resolve()):
+            raise ValueError("Configured path escapes the application directory")
+        return resolved
 
     @property
     def api_credentials_ok(self) -> bool:

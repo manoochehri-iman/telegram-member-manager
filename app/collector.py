@@ -9,7 +9,7 @@ from typing import Any
 from telethon import errors
 from telethon.tl.types import PeerUser
 
-from app.account_manager import AccountPool, classify_error
+from app.account_manager import AccountPool, FloodStop, classify_error
 from app.config import settings
 from app.control import is_paused, should_stop, wait_while_paused
 from app.db import Database
@@ -88,7 +88,9 @@ class Collector:
             try:
                 async for msg in client.iter_messages(
                     entity,
-                    min_id=cursor,
+                    # Messages arrive newest -> oldest; cursor stores the oldest
+                    # processed ID, so the next scan must only request older ones.
+                    max_id=cursor or None,
                     limit=limit - scanned,
                 ):
                     if should_stop(self.db) or is_paused(self.db):
@@ -112,17 +114,23 @@ class Collector:
                     if cached is MISSING:
                         try:
                             sender = await msg.get_sender()
-                            member = (
-                                MemberRecord.from_telethon(sender)
-                                if getattr(sender, "id", None) == uid
-                                else MemberRecord(user_id=uid)
-                            )
+                            if sender is None or getattr(sender, "deleted", False):
+                                # Deleted / deactivated accounts are not valid targets.
+                                member = None
+                            else:
+                                member = (
+                                    MemberRecord.from_telethon(sender)
+                                    if getattr(sender, "id", None) == uid
+                                    else MemberRecord(user_id=uid)
+                                )
                         except Exception:
                             member = MemberRecord(user_id=uid)
                         sender_cache[uid] = member
                     else:
                         member = cached
 
+                    if member is None:
+                        continue
                     if settings.skip_bots and member.is_bot:
                         continue
 
@@ -147,6 +155,12 @@ class Collector:
                     self.db.update_scan_cursor(chat.id, min_seen)
                 break
 
+            except errors.PeerFloodError as exc:
+                self.pool.mark_flood(account.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
+                if min_seen is not None:
+                    self.db.update_scan_cursor(chat.id, min_seen)
+                raise FloodStop("PeerFlood limit reached; collection stopped") from exc
+
             except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
                 wait = int(exc.seconds)
                 self.pool.mark_flood(account.id, wait)
@@ -156,7 +170,7 @@ class Collector:
                     # restarts from the original min_id and re-scans old messages.
                     cursor = min_seen
                 if wait > settings.flood_wait_max_sleep:
-                    raise RuntimeError(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
+                    raise FloodStop(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
                 log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
                 await asyncio.sleep(wait + 1)
 
@@ -191,7 +205,13 @@ class Collector:
             try:
                 res = await self.collect_chat(chat, acc, lookback_days, max_messages)
                 results.append(res)
+            except FloodStop as exc:
+                reason = str(exc)[:160]
+                log.warning("collection stopped for chat=%s: %s", chat.id, reason)
+                results.append({"chat_id": chat.id, "title": chat.title, "error": reason})
+                break
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 log.error("collection failed for chat=%s: %s", chat.id, reason)
                 results.append({"chat_id": chat.id, "title": chat.title, "error": reason})

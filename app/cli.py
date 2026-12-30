@@ -56,24 +56,71 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
+    sub.add_parser("pause", help="Pause a running job at the next safe point")
+    sub.add_parser("resume", help="Resume a paused job")
+    sub.add_parser("stop", help="Stop a running job at the next safe point")
+    backup = sub.add_parser("backup", help="Create a WAL-consistent database backup")
+    backup.add_argument("path", nargs="?", help="Backup destination file")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
     reset.add_argument("--yes", action="store_true")
     sub.add_parser("bot", help="Run control bot + workers")
     return p
 
 
+async def _shutdown(rt: Runtime) -> None:
+    """Stop an in-flight job cleanly and release client connections on exit/interrupt."""
+    task = rt.orch.active_task
+    if task is not None and not task.done():
+        try:
+            rt.orch.stop()
+        except Exception as exc:
+            log.warning("stop request during shutdown failed: %s", safe_error(exc))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            log.warning("in-flight job shutdown failed: %s", safe_error(exc))
+    try:
+        await rt.stop()
+    except Exception as exc:
+        log.warning("runtime shutdown failed: %s", safe_error(exc))
+
+
 async def run_async(args: argparse.Namespace) -> int:
     setup_logging()
     rt = Runtime()
+    try:
+        return await _run_command(args, rt)
+    finally:
+        await _shutdown(rt)
 
+
+async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
     if args.cmd == "reset-db":
         if not getattr(args, "yes", False):
             print("Use: python -m app.cli reset-db --yes")
+            return 1
+        if rt.db.path.resolve() != settings.db_file.resolve():
+            print("[ERROR] Refusing to delete unexpected database path")
             return 1
         rt.db.path.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm"):
             rt.db.path.with_name(rt.db.path.name + suffix).unlink(missing_ok=True)
         print("Database removed.")
+        return 0
+
+    if args.cmd == "backup":
+        from pathlib import Path
+
+        dest = Path(args.path) if args.path else settings.db_file.with_suffix(".backup.db")
+        try:
+            out = rt.db.backup(dest)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[ERROR] backup failed: {redact(str(exc))[:160]}")
+            return 1
+        print(f"Backup created: {out}")
         return 0
 
     if args.cmd == "bot":
@@ -104,7 +151,9 @@ async def run_async(args: argparse.Namespace) -> int:
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         return 0
 
-    if args.cmd not in ("reset-db", "bot", "mode") and (args.cmd != "check" or settings.api_credentials_ok):
+    if args.cmd not in ("reset-db", "backup", "bot", "mode", "pause", "resume", "stop") and (
+        args.cmd != "check" or settings.api_credentials_ok
+    ):
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:
@@ -133,7 +182,10 @@ async def run_async(args: argparse.Namespace) -> int:
             print("Account not found")
             return 1
         val = await rt.pool.export_session_string(acc.id)
-        print(val or "")
+        if not val:
+            print("Session not available (account not connected)")
+            return 1
+        print(val)
         return 0
 
     if args.cmd == "add-source":
@@ -155,15 +207,28 @@ async def run_async(args: argparse.Namespace) -> int:
         if getattr(args, "wait", False):
             while rt.orch.is_running:
                 await asyncio.sleep(1)
-            job = rt.db.latest_job()
+            job = rt.db.get_job(job_id) or {}
+            status = job.get("status")
             print(f"Finished: {redact(job)}")
+            return 0 if status == "completed" else 1
+        return 0
+
+    if args.cmd in ("pause", "resume", "stop"):
+        if args.cmd == "pause":
+            rt.orch.pause()
+        elif args.cmd == "resume":
+            rt.orch.resume()
+        else:
+            rt.orch.stop()
+        print(f"{args.cmd} requested")
         return 0
 
     if args.cmd == "status":
         job = rt.db.latest_job()
         target = rt.db.get_target_chat()
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
-        print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
+        print("accounts:", len(rt.db.list_accounts()), "online:",
+              sum(1 for c in rt.pool.clients.values() if c.is_connected()))
         print("source chats:", len(rt.db.list_chats("source")), "target:", redact(target.title or target.entity_id) if target else "NOT SET")
         print("members:", rt.db.member_stats())
         print("last job:", redact(job))
@@ -176,7 +241,8 @@ async def run_async(args: argparse.Namespace) -> int:
         print("BOT_TOKEN:", "OK" if settings.bot_token_ok else "MISSING OR PLACEHOLDER")
         print("ADMIN_IDS:", settings.admin_ids or "MISSING")
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
-        print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
+        print("accounts:", len(rt.db.list_accounts()), "online:",
+              sum(1 for c in rt.pool.clients.values() if c.is_connected()))
         target = rt.db.get_target_chat()
         print("target:", target.title if target else "NOT SET")
         if target:

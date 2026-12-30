@@ -22,7 +22,7 @@ class _Client:
     def __init__(self, messages=None, flood_after_first=False):
         self.messages = messages or []
         self.flood_after_first = flood_after_first
-        self.min_ids: list[int | None] = []
+        self.max_ids: list[int | None] = []
         self._self_id = 999
 
     def is_connected(self):
@@ -31,15 +31,15 @@ class _Client:
     async def get_entity(self, entity_id):
         return SimpleNamespace(id=entity_id, title="Fake Chat", username="fakechat")
 
-    def iter_messages(self, entity, min_id=None, limit=None):
-        self.min_ids.append(min_id)
+    def iter_messages(self, entity, max_id=None, limit=None):
+        self.max_ids.append(max_id)
         flood_now = self.flood_after_first
         self.flood_after_first = False
 
         async def gen():
             yielded = 0
             for m in self.messages:
-                if min_id is not None and m.id <= min_id:
+                if max_id is not None and m.id >= max_id:
                     continue
                 if limit is not None and limit <= 0:
                     break
@@ -89,7 +89,8 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get_account(self.acc.id).status, "active")
 
     async def test_collector_advances_cursor_and_records_flood_on_retry(self):
-        client = _Client(messages=[_msg(42, 105), _msg(43, 106)], flood_after_first=True)
+        # Telethon yields messages newest -> oldest.
+        client = _Client(messages=[_msg(43, 106), _msg(42, 105)], flood_after_first=True)
         self.pool.clients[self.acc.id] = client
         self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
         chat = self.db.get_chat(-100123)
@@ -98,9 +99,9 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.collector.asyncio.sleep", return_value=None):
             summary = await collector.collect_chat(chat, self.acc, lookback_days=30)
 
-        self.assertEqual(client.min_ids, [0, 105])
+        self.assertEqual(client.max_ids, [None, 106])
         self.assertEqual(summary["new_events"], 2)
-        self.assertEqual(summary["cursor"], 106)
+        self.assertEqual(summary["cursor"], 105)
         self.assertEqual(self.db.get_account(self.acc.id).status, "cooldown")
 
     async def test_hourly_and_daily_quotas_survive_window_rollover(self):

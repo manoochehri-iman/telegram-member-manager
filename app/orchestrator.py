@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Callable
 
-from app.account_manager import AccountPool
+from app.account_manager import AccountPool, FloodStop
 from app.collector import Collector
 from app.config import settings
 from app.control import should_stop, wait_while_paused
@@ -40,6 +40,7 @@ class Orchestrator:
         self.active_job_id: int | None = None
         self.notify: Callable[[str], Awaitable[None]] | None = None
         self.lang: str = "en"
+        self._join_errors: list[str] = []
 
     @property
     def is_running(self) -> bool:
@@ -133,6 +134,27 @@ class Orchestrator:
         )
         return t(self.lang, "orch_target_set", title=chat.title or ref.label, id=chat.entity_id)
 
+    def _validate_start(
+        self,
+        kind: JobKind,
+        limit: int | None,
+        lookback_days: int | None,
+    ) -> None:
+        """Validate prerequisites before touching any database flag or job row."""
+        if settings.enable_real_actions and not settings.api_credentials_ok:
+            raise RuntimeError("LIVE mode requires valid API_ID and API_HASH")
+        if kind in (JobKind.COLLECT, JobKind.FULL) and lookback_days is not None:
+            if isinstance(lookback_days, bool) or not isinstance(lookback_days, int) or lookback_days <= 0:
+                raise RuntimeError("lookback_days must be a positive integer")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+                raise RuntimeError("limit must be a positive integer")
+        if kind in (JobKind.MIGRATE, JobKind.FULL):
+            if not self.db.get_target_chat():
+                raise RuntimeError("Target group is not configured. Use /settarget <link> first.")
+            if not self.db.list_members(min_messages=settings.min_messages):
+                raise RuntimeError("No active members collected yet. Run /collect first.")
+
     def start(
         self,
         kind: JobKind,
@@ -142,12 +164,15 @@ class Orchestrator:
     ) -> int:
         if self.is_running:
             raise RuntimeError(t(self.lang, "orch_already_running"))
+        # Fail before creating a job row or resetting pause/stop flags.
+        self._validate_start(kind, limit, lookback_days)
         self.db.set_flag("paused", "0")
         self.db.set_flag("stop", "0")
         job_id = self.db.create_job(
             kind,
             {"limit": limit, "lookback_days": lookback_days},
             created_by=created_by,
+            status=JobStatus.RUNNING,
         )
         self.active_job_id = job_id
         self.active_task = asyncio.create_task(
@@ -164,12 +189,17 @@ class Orchestrator:
         lookback_days: int | None = None,
     ) -> None:
         self.db.update_job(job_id, JobStatus.RUNNING)
+        outcome: JobStatus | None = None
+        outcome_error: str | None = None
         try:
             await self._send(t(self.lang, "orch_job_started", id=job_id, kind=kind.value))
 
             if kind in (JobKind.FULL, JobKind.JOIN) and await self._stage_allowed():
                 joined = await self._join_sources()
                 await self._send(t(self.lang, "orch_joined", count=joined))
+                if self._join_errors:
+                    outcome = JobStatus.PARTIAL
+                    outcome_error = redact("; ".join(self._join_errors))[:160]
 
             if kind in (JobKind.FULL, JobKind.COLLECT) and await self._stage_allowed():
                 results = await self.collector.collect_all(lookback_days=lookback_days)
@@ -182,13 +212,21 @@ class Orchestrator:
                     )
                     + (("\n" + t(self.lang, "orch_collect_errors", errors=", ".join(errors))) if errors else "")
                 )
+                if errors:
+                    outcome = JobStatus.PARTIAL
+                    outcome_error = redact("; ".join(errors))[:160]
 
             if kind in (JobKind.FULL, JobKind.MIGRATE) and await self._stage_allowed():
                 try:
                     await self._ensure_target_owned()
                     mig_job_id = self.migrator.create_job(limit=limit, created_by=created_by)
                 except RuntimeError as exc:
-                    await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
+                    # Localized ownership/setup message is safe once redacted;
+                    # safe_error() would hide the reason behind a generic class name.
+                    reason = redact(str(exc))[:160]
+                    await self._send(t(self.lang, "orch_migrate_skipped", error=reason))
+                    outcome = JobStatus.FAILED
+                    outcome_error = reason
                 else:
                     await self._send(t(self.lang, "orch_migrate_started", id=mig_job_id))
                     summary = await self.migrator.run_job(mig_job_id)
@@ -200,12 +238,22 @@ class Orchestrator:
                             status=summary.get("status"),
                         )
                     )
+                    sub_status = summary.get("status")
+                    if sub_status in (JobStatus.FAILED, JobStatus.PARTIAL, JobStatus.STOPPED):
+                        outcome = JobStatus(sub_status)
+                        outcome_error = redact(str(summary.get("error") or f"migration {sub_status}"))[:160]
 
             if self.db.stop_requested:
-                self.db.update_job(job_id, JobStatus.STOPPED)
+                self.db.update_job(job_id, JobStatus.STOPPED, "Stopped by operator")
+            elif outcome is not None and outcome != JobStatus.COMPLETED:
+                self.db.update_job(job_id, outcome, outcome_error)
+                await self._send(t(self.lang, "orch_job_failed", id=job_id, error=outcome_error or outcome.value))
             else:
                 self.db.update_job(job_id, JobStatus.COMPLETED)
-            await self._send(t(self.lang, "orch_job_finished", id=job_id))
+                await self._send(t(self.lang, "orch_job_finished", id=job_id))
+        except asyncio.CancelledError:
+            self.db.update_job(job_id, JobStatus.STOPPED, "Cancelled")
+            raise
         except Exception as exc:
             reason = redact(safe_error(exc))[:160]
             log.error("pipeline job=%s failed: %s", job_id, reason)
@@ -221,11 +269,13 @@ class Orchestrator:
     async def _join_sources(self) -> int:
         if not settings.enable_real_actions:
             return 0
+        self._join_errors = []
         count = 0
+        flood_stop = False
 
         # First resolve links that could not be joined during DRY-RUN setup.
         for pending in self.db.list_pending_chats():
-            if not await self._stage_allowed():
+            if flood_stop or not settings.enable_real_actions or not await self._stage_allowed():
                 break
             try:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
@@ -239,12 +289,20 @@ class Orchestrator:
                             conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))
                     self.db.remove_pending_chat(pending["link"])
                     count += 1
+            except FloodStop as exc:
+                reason = redact(str(exc))[:160]
+                self._join_errors.append(reason)
+                log.warning("pending join %s stopped: %s", redact(pending["link"]), reason)
+                flood_stop = True
+                break
             except Exception as exc:
-                log.warning("pending join %s failed: %s", redact(pending["link"]), safe_error(exc))
+                reason = safe_error(exc)
+                self._join_errors.append(reason)
+                log.warning("pending join %s failed: %s", redact(pending["link"]), reason)
 
         sources = self.db.list_chats("source")
         for chat in sources:
-            if not await self._stage_allowed():
+            if flood_stop or not settings.enable_real_actions or not await self._stage_allowed():
                 break
             link = link_for_chat(chat.username, chat.invite_hash)
             if not link:
@@ -252,16 +310,26 @@ class Orchestrator:
             try:
                 if settings.join_all_accounts_to_sources:
                     for acc in self.db.list_accounts():
-                        if not await self._stage_allowed():
+                        if not settings.enable_real_actions or not await self._stage_allowed():
                             break
                         if self.pool.client(acc.id):
-                            await self.joiner.join(link, ChatKind.SOURCE)
-                            count += 1
+                            entity, _ = await self.joiner.join(link, ChatKind.SOURCE)
+                            if entity is not None:
+                                count += 1
                 else:
-                    await self.joiner.join(link, ChatKind.SOURCE)
-                    count += 1
+                    entity, _ = await self.joiner.join(link, ChatKind.SOURCE)
+                    if entity is not None:
+                        count += 1
+            except FloodStop as exc:
+                reason = redact(str(exc))[:160]
+                self._join_errors.append(reason)
+                log.warning("join source=%s stopped: %s", chat.entity_id, reason)
+                flood_stop = True
+                break
             except Exception as exc:
-                log.warning("join source=%s failed: %s", chat.entity_id, exc)
+                reason = safe_error(exc)
+                self._join_errors.append(reason)
+                log.warning("join source=%s failed: %s", chat.entity_id, reason)
         return count
 
     def pause(self) -> None:

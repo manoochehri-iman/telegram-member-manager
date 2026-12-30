@@ -135,6 +135,8 @@ python -m app.cli collect [--days N] [--wait]                  # collect
 python -m app.cli migrate [--limit N] [--wait]                 # migrate
 python -m app.cli run [--limit N] [--wait]                     # full pipeline
 python -m app.cli mode [on|off|status]                         # LIVE / DRY-RUN toggle
+python -m app.cli pause | resume | stop                        # job control
+python -m app.cli backup [path]                                # WAL-consistent DB backup
 python -m app.cli status | check | reset-db --yes | bot        # ops
 ```
 
