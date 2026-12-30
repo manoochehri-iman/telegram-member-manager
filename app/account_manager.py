@@ -306,6 +306,10 @@ class AccountPool:
         self.clients.clear()
 
 
+class FloodStop(RuntimeError):
+    """Telegram imposed a rate limit; the whole stage must stop instead of rotating."""
+
+
 def classify_error(exc: Exception) -> str:
     """Return a short stable reason code for any Telethon RPC error."""
     if isinstance(exc, FloodWaitError):

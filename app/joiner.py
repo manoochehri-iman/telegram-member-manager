@@ -8,7 +8,7 @@ from typing import Any
 
 from telethon import errors, functions
 
-from app.account_manager import AccountPool, classify_error
+from app.account_manager import AccountPool, FloodStop, classify_error
 from app.config import settings
 from app.db import Database
 from app.logging_setup import get_logger
@@ -169,11 +169,11 @@ class Joiner:
                 self.pool.mark_flood(acc.id, wait)
                 self.limiter.note_flood(acc.id, wait)
                 # Stop safely instead of rotating accounts to bypass a platform limit.
-                raise RuntimeError(f"FloodWait ({wait}s) on account={acc.id}; operation stopped") from exc
+                raise FloodStop(f"FloodWait ({wait}s) on account={acc.id}; operation stopped") from exc
 
             except errors.PeerFloodError as exc:
                 self.pool.mark_flood(acc.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
-                raise RuntimeError("PeerFlood limit reached; operation stopped") from exc
+                raise FloodStop("PeerFlood limit reached; operation stopped") from exc
 
             except Exception as exc:
                 await self.pool.handle_auth_error(acc.id, exc)
