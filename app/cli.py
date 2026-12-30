@@ -56,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
+    sub.add_parser("pause", help="Pause a running job at the next safe point")
+    sub.add_parser("resume", help="Resume a paused job")
+    sub.add_parser("stop", help="Stop a running job at the next safe point")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
     reset.add_argument("--yes", action="store_true")
     sub.add_parser("bot", help="Run control bot + workers")
@@ -104,7 +107,9 @@ async def run_async(args: argparse.Namespace) -> int:
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         return 0
 
-    if args.cmd not in ("reset-db", "bot", "mode") and (args.cmd != "check" or settings.api_credentials_ok):
+    if args.cmd not in ("reset-db", "bot", "mode", "pause", "resume", "stop") and (
+        args.cmd != "check" or settings.api_credentials_ok
+    ):
         try:
             await rt.start(require_bot=False)
         except RuntimeError as exc:
@@ -133,7 +138,10 @@ async def run_async(args: argparse.Namespace) -> int:
             print("Account not found")
             return 1
         val = await rt.pool.export_session_string(acc.id)
-        print(val or "")
+        if not val:
+            print("Session not available (account not connected)")
+            return 1
+        print(val)
         return 0
 
     if args.cmd == "add-source":
@@ -155,15 +163,28 @@ async def run_async(args: argparse.Namespace) -> int:
         if getattr(args, "wait", False):
             while rt.orch.is_running:
                 await asyncio.sleep(1)
-            job = rt.db.latest_job()
+            job = rt.db.get_job(job_id) or {}
+            status = job.get("status")
             print(f"Finished: {redact(job)}")
+            return 0 if status == "completed" else 1
+        return 0
+
+    if args.cmd in ("pause", "resume", "stop"):
+        if args.cmd == "pause":
+            rt.orch.pause()
+        elif args.cmd == "resume":
+            rt.orch.resume()
+        else:
+            rt.orch.stop()
+        print(f"{args.cmd} requested")
         return 0
 
     if args.cmd == "status":
         job = rt.db.latest_job()
         target = rt.db.get_target_chat()
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
-        print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
+        print("accounts:", len(rt.db.list_accounts()), "online:",
+              sum(1 for c in rt.pool.clients.values() if c.is_connected()))
         print("source chats:", len(rt.db.list_chats("source")), "target:", redact(target.title or target.entity_id) if target else "NOT SET")
         print("members:", rt.db.member_stats())
         print("last job:", redact(job))
@@ -176,7 +197,8 @@ async def run_async(args: argparse.Namespace) -> int:
         print("BOT_TOKEN:", "OK" if settings.bot_token_ok else "MISSING OR PLACEHOLDER")
         print("ADMIN_IDS:", settings.admin_ids or "MISSING")
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
-        print("accounts:", len(rt.db.list_accounts()), "online:", len(rt.pool.clients))
+        print("accounts:", len(rt.db.list_accounts()), "online:",
+              sum(1 for c in rt.pool.clients.values() if c.is_connected()))
         target = rt.db.get_target_chat()
         print("target:", target.title if target else "NOT SET")
         if target:
