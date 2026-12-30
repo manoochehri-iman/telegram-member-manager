@@ -104,6 +104,9 @@ class Joiner:
                 raise RuntimeError("No eligible account available for joining (check cooldowns/quotas)")
             client = self.pool.client(acc.id)
             await self.limiter.acquire(acc.id, "join")
+            if not settings.enable_real_actions:
+                log.info("DRY-RUN enabled while waiting; join skipped: %s (%s)", ref.label, kind)
+                return None, None
             try:
                 if ref.mode == "invite":
                     updates = await client(functions.messages.ImportChatInviteRequest(str(ref.value)))

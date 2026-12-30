@@ -205,6 +205,37 @@ class JobStatusAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["status"], "partial")
         self.assertTrue(job["error"])
 
+    async def test_joiner_rechecks_live_after_rate_limit_wait(self):
+        joiner = Joiner(self.db, self.pool, self.limiter)
+
+        async def disable_live(*_args, **_kwargs):
+            settings.enable_real_actions = False
+            return 0.0
+
+        with patch.object(settings, "enable_real_actions", True), patch.object(
+            self.limiter, "acquire", side_effect=disable_live
+        ):
+            result = await joiner.join("@some_chat", "source")
+        self.assertEqual(result, (None, None))
+        self.assertEqual(self.client.calls, 0)
+
+    async def test_join_stage_stops_when_live_disabled_mid_join(self):
+        self.db.upsert_chat(-100124, title="Source 2", username="src2", kind="source")
+        orch = Orchestrator(self.db, self.pool, self.limiter)
+        join_mock = AsyncMock()
+
+        async def disable_and_skip(*_args, **_kwargs):
+            settings.enable_real_actions = False
+            return None, None
+
+        join_mock.side_effect = disable_and_skip
+        with patch.object(settings, "enable_real_actions", True), patch.object(
+            orch.joiner, "join", new=join_mock
+        ):
+            count = await orch._join_sources()
+        self.assertEqual(count, 0)
+        self.assertEqual(join_mock.await_count, 1)
+
     async def test_set_live_mode_rejects_ambiguous_env_file(self):
         with tempfile.TemporaryDirectory() as td:
             env = Path(td) / ".env"

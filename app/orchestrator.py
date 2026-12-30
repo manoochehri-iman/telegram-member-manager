@@ -275,7 +275,7 @@ class Orchestrator:
 
         # First resolve links that could not be joined during DRY-RUN setup.
         for pending in self.db.list_pending_chats():
-            if flood_stop or not await self._stage_allowed():
+            if flood_stop or not settings.enable_real_actions or not await self._stage_allowed():
                 break
             try:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
@@ -302,7 +302,7 @@ class Orchestrator:
 
         sources = self.db.list_chats("source")
         for chat in sources:
-            if flood_stop or not await self._stage_allowed():
+            if flood_stop or not settings.enable_real_actions or not await self._stage_allowed():
                 break
             link = link_for_chat(chat.username, chat.invite_hash)
             if not link:
@@ -310,14 +310,16 @@ class Orchestrator:
             try:
                 if settings.join_all_accounts_to_sources:
                     for acc in self.db.list_accounts():
-                        if not await self._stage_allowed():
+                        if not settings.enable_real_actions or not await self._stage_allowed():
                             break
                         if self.pool.client(acc.id):
-                            await self.joiner.join(link, ChatKind.SOURCE)
-                            count += 1
+                            entity, _ = await self.joiner.join(link, ChatKind.SOURCE)
+                            if entity is not None:
+                                count += 1
                 else:
-                    await self.joiner.join(link, ChatKind.SOURCE)
-                    count += 1
+                    entity, _ = await self.joiner.join(link, ChatKind.SOURCE)
+                    if entity is not None:
+                        count += 1
             except FloodStop as exc:
                 reason = redact(str(exc))[:160]
                 self._join_errors.append(reason)
