@@ -530,7 +530,9 @@ class Database:
         if retention_days <= 0:
             raise ValueError("retention_days must be a positive integer")
         cutoff = iso(utcnow() - timedelta(days=retention_days)) or ""
-        stale = "COALESCE(NULLIF(last_seen_at,''), collected_at) < ?"
+        # A member collected today from older history must not be purged
+        # immediately: retain until both activity and collection are stale.
+        stale = "MAX(COALESCE(last_seen_at,''), COALESCE(collected_at,'')) < ?"
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:

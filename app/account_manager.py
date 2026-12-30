@@ -21,6 +21,7 @@ from app.db import Database
 from app.logging_setup import get_logger
 from app.models import AccountRecord, AccountStatus, iso, parse_dt, utcnow
 from app.permissions import restrict_private_dir
+from app.session_lock import SessionInUseError, SessionLock
 
 log = get_logger("accounts")
 
@@ -54,6 +55,7 @@ class AccountPool:
         self.clients: dict[int, TelegramClient] = {}
         self._pending: dict[int, TelegramClient] = {}
         self._connect_locks: dict[int, asyncio.Lock] = {}
+        self._session_locks: dict[str, SessionLock] = {}
         self._rr = itertools.cycle([])
         self.lock = asyncio.Lock()
 
@@ -80,6 +82,32 @@ class AccountPool:
             return StringSession(acc.session_string)
         return str(settings.session_path / acc.session_name)
 
+    @staticmethod
+    def _lock_key(session: Any) -> str | None:
+        return session if isinstance(session, str) else None
+
+    @staticmethod
+    def _account_session_key(acc: AccountRecord) -> str | None:
+        if acc.session_string:
+            return None
+        return str(settings.session_path / acc.session_name)
+
+    def _acquire_session_lock(self, key: str) -> bool:
+        """Acquire the cross-process session lock; return True only if newly acquired."""
+        if key in self._session_locks:
+            return False
+        lock = SessionLock(key)
+        lock.acquire()  # raises SessionInUseError when another process holds it
+        self._session_locks[key] = lock
+        return True
+
+    def _release_session_lock(self, key: str | None) -> None:
+        if not key:
+            return
+        lock = self._session_locks.pop(key, None)
+        if lock is not None:
+            lock.release()
+
     async def connect_account(self, acc: AccountRecord) -> TelegramClient | None:
         async with self._connect_lock(acc.id):
             existing = self.clients.get(acc.id)
@@ -90,11 +118,18 @@ class AccountPool:
                 # clients never share one session file / dict slot.
                 self.clients.pop(acc.id, None)
                 await self._disconnect_quietly(existing)
+                self._release_session_lock(self._account_session_key(acc))
 
             client: TelegramClient | None = None
+            lock_key: str | None = None
+            lock_acquired = False
             try:
+                session_arg = self._session_for(acc)
+                lock_key = self._lock_key(session_arg)
+                if lock_key:
+                    lock_acquired = self._acquire_session_lock(lock_key)
                 client = TelegramClient(
-                    self._session_for(acc),
+                    session_arg,
                     settings.api_id,
                     settings.api_hash,
                     flood_sleep_threshold=0,  # handle FloodWait ourselves for full control
@@ -111,6 +146,7 @@ class AccountPool:
                 me = await client.get_me()
                 self.clients[acc.id] = client
                 self._pending.pop(id(client), None)
+                lock_acquired = False  # lock is now owned by the registered client
                 status = AccountStatus.ACTIVE
                 if acc.status == AccountStatus.COOLDOWN and acc.flood_until:
                     try:
@@ -121,6 +157,11 @@ class AccountPool:
                 self.db.set_account_status(acc.id, status)
                 log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
                 return client
+            except SessionInUseError as exc:
+                # Another process (likely the bot) owns this session: skip without
+                # marking the shared account row as broken.
+                log.warning("account=%s skipped: %s", acc.id, exc)
+                return None
             except Exception as exc:
                 log.error("account=%s failed to connect: %s", acc.id, exc)
                 # Placeholder/broken API credentials are not a broken session.
@@ -133,6 +174,8 @@ class AccountPool:
                 if client is not None and self.clients.get(acc.id) is not client:
                     self._pending.pop(id(client), None)
                     await self._disconnect_quietly(client)
+                if lock_acquired and lock_key:
+                    self._release_session_lock(lock_key)
 
     async def load_all(self) -> int:
         accounts = self.db.list_accounts()
@@ -244,6 +287,9 @@ class AccountPool:
         self.db.set_account_status(account_id, AccountStatus.DISCONNECTED)
         client = self.clients.pop(account_id, None)
         await self._disconnect_quietly(client)
+        acc = self.db.get_account(account_id)
+        if acc is not None:
+            self._release_session_lock(self._account_session_key(acc))
         log.warning(
             "account=%s is no longer authorized (%s); marked disconnected",
             account_id, type(exc).__name__,
@@ -258,8 +304,13 @@ class AccountPool:
         settings.session_path.mkdir(parents=True, exist_ok=True)
         restrict_private_dir(settings.session_path)
         session = StringSession(session_string) if session_string else str(settings.session_path / session_name)
-        client = TelegramClient(session, settings.api_id, settings.api_hash, flood_sleep_threshold=0)
+        lock_key = self._lock_key(session)
+        lock_acquired = False
+        client: TelegramClient | None = None
         try:
+            if lock_key:
+                lock_acquired = self._acquire_session_lock(lock_key)
+            client = TelegramClient(session, settings.api_id, settings.api_hash, flood_sleep_threshold=0)
             await client.connect()
             if not await client.is_user_authorized():
                 await client.start(phone=phone)
@@ -274,11 +325,15 @@ class AccountPool:
             self.clients[acc.id] = client
             if old_client is not None and old_client is not client:
                 await self._disconnect_quietly(old_client)
+            lock_acquired = False  # newly registered client keeps the session lock
             self._rr = itertools.cycle(list(self.clients))
             log.info("logged in account=%s phone=%s", acc.id, real_phone)
             return acc
         except Exception:
-            await client.disconnect()
+            if client is not None:
+                await client.disconnect()
+            if lock_acquired and lock_key:
+                self._release_session_lock(lock_key)
             raise
 
     async def export_session_string(self, account_id: int) -> str | None:
@@ -304,6 +359,8 @@ class AccountPool:
         for client in list(self.clients.values()) + pending:
             await self._disconnect_quietly(client)
         self.clients.clear()
+        for key in list(self._session_locks):
+            self._release_session_lock(key)
 
 
 class FloodStop(RuntimeError):

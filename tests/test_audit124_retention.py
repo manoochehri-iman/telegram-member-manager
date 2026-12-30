@@ -32,6 +32,11 @@ def _seed(db: Database) -> None:
     db.record_event(101, source.id, 1, old, None, old_member)
     db.record_event(101, source.id, 2, old, None, old_member)
     db.record_event(202, source.id, 1, recent, None, new_member)
+    # Simulate an old collected record (collected_at defaults to "now").
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE members SET collected_at=? WHERE user_id=101", (old.isoformat(),)
+        )
     job_id = db.create_job(JobKind.MIGRATE, {"target_entity_id": target.entity_id})
     db.add_job_item(job_id, user_id=101, entity_id=target.entity_id)
     db.add_job_item(job_id, user_id=202, entity_id=target.entity_id)
@@ -86,6 +91,20 @@ class RetentionTests(unittest.TestCase):
                 conn.execute("SELECT COUNT(*) FROM member_events WHERE user_id=101").fetchone()[0], 2
             )
         self.assertEqual(self.db.purge_member(999), {"members": 0, "events": 0, "job_items": 0})
+
+    def test_freshly_collected_old_activity_is_not_purged_immediately(self) -> None:
+        source = self.db.upsert_chat(-100123, title="Source", kind="source")
+        old = utcnow() - timedelta(days=200)
+        self.db.record_event(
+            303, source.id, 1, old, None,
+            MemberRecord(user_id=303, first_name="Historic"),
+        )
+        # collected_at is "now", so retention must keep the freshly stored record
+        # even though the source message itself is older than 90 days.
+        self.assertEqual(
+            self.db.purge_expired_members(90), {"members": 0, "events": 0, "job_items": 0}
+        )
+        self.assertEqual(self.db.member_stats()["total"], 1)
 
     def test_retention_setting_must_be_non_negative(self) -> None:
         self.assertEqual(Settings(_env_file=None, member_retention_days=0).member_retention_days, 0)
