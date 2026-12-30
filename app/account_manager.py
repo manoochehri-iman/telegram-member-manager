@@ -109,8 +109,6 @@ class AccountPool:
         now = utcnow()
         out: list[AccountRecord] = []
         for acc in self.db.list_accounts():
-            if acc.status != AccountStatus.ACTIVE or not self.client(acc.id):
-                continue
             flood_until = None
             if acc.flood_until:
                 try:
@@ -119,8 +117,13 @@ class AccountPool:
                     flood_until = None
             if flood_until and flood_until > now:
                 continue
+            # Cooldown recovery must happen before the ACTIVE check: once the
+            # flood_until deadline has passed the account is eligible again.
             if acc.status == AccountStatus.COOLDOWN:
                 self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
+                acc.status = AccountStatus.ACTIVE
+            if acc.status != AccountStatus.ACTIVE or not self.client(acc.id):
+                continue
             if action == "add":
                 if acc.adds_last_hour >= settings.max_adds_per_account_per_hour:
                     continue

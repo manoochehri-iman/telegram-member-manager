@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable
 from app.account_manager import AccountPool
 from app.collector import Collector
 from app.config import settings
+from app.control import should_stop, wait_while_paused
 from app.db import Database
 from app.i18n import t
 from app.joiner import Joiner, parse_chat_link
@@ -134,11 +135,11 @@ class Orchestrator:
         try:
             await self._send(t(self.lang, "orch_job_started", id=job_id, kind=kind.value))
 
-            if kind in (JobKind.FULL, JobKind.JOIN):
+            if kind in (JobKind.FULL, JobKind.JOIN) and await self._stage_allowed():
                 joined = await self._join_sources()
                 await self._send(t(self.lang, "orch_joined", count=joined))
 
-            if kind in (JobKind.FULL, JobKind.COLLECT):
+            if kind in (JobKind.FULL, JobKind.COLLECT) and await self._stage_allowed():
                 results = await self.collector.collect_all(lookback_days=lookback_days)
                 total_new = sum(r.get("new_events", 0) for r in results)
                 errors = [f"{r['chat_id']}: {r['error']}" for r in results if "error" in r]
@@ -150,7 +151,7 @@ class Orchestrator:
                     + (("\n" + t(self.lang, "orch_collect_errors", errors=", ".join(errors))) if errors else "")
                 )
 
-            if kind in (JobKind.FULL, JobKind.MIGRATE):
+            if kind in (JobKind.FULL, JobKind.MIGRATE) and await self._stage_allowed():
                 try:
                     mig_job_id = self.migrator.create_job(limit=limit, created_by=self.active_job_id)
                 except RuntimeError as exc:
@@ -180,6 +181,9 @@ class Orchestrator:
             self.active_task = None
             self.active_job_id = None
 
+    async def _stage_allowed(self) -> bool:
+        return not should_stop(self.db) and await wait_while_paused(self.db)
+
     async def _join_sources(self) -> int:
         if not settings.enable_real_actions:
             return 0
@@ -187,6 +191,8 @@ class Orchestrator:
 
         # First resolve links that could not be joined during DRY-RUN setup.
         for pending in self.db.list_pending_chats():
+            if not await self._stage_allowed():
+                break
             try:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
                 if entity is not None:
@@ -209,12 +215,16 @@ class Orchestrator:
 
         sources = self.db.list_chats("source")
         for chat in sources:
+            if not await self._stage_allowed():
+                break
             link = link_for_chat(chat.username, chat.invite_hash)
             if not link:
                 continue
             try:
                 if settings.join_all_accounts_to_sources:
                     for acc in self.db.list_accounts():
+                        if not await self._stage_allowed():
+                            break
                         if self.pool.client(acc.id):
                             await self.joiner.join(link, ChatKind.SOURCE)
                             count += 1
