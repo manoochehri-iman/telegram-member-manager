@@ -86,7 +86,9 @@ class AccountPool:
             return client
         except Exception as exc:
             log.error("account=%s failed to connect: %s", acc.id, exc)
-            self.db.set_account_status(acc.id, AccountStatus.ERROR)
+            # Placeholder/broken API credentials are not a broken session.
+            status = AccountStatus.DISCONNECTED if not settings.api_credentials_ok else AccountStatus.ERROR
+            self.db.set_account_status(acc.id, status)
             try:
                 await client.disconnect()
             except Exception:
