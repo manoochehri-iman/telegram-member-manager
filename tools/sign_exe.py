@@ -90,6 +90,25 @@ def create_self_signed_cert() -> str:
     return thumbprint
 
 
+def import_pfx(pfx: Path) -> str:
+    """Import a PFX into the current user's store without exposing the password in argv."""
+    escaped = str(pfx).replace("'", "''")
+    ps = (
+        "$ErrorActionPreference='Stop'; "
+        "$pw = ConvertTo-SecureString -String $env:MM_SIGNING_PASSWORD -AsPlainText -Force; "
+        f"$c = Import-PfxCertificate -FilePath '{escaped}' -CertStoreLocation 'Cert:\\CurrentUser\\My' "
+        "-Password $pw -Exportable; "
+        "$c.Thumbprint"
+    )
+    rc, out = _run(["powershell", "-NoProfile", "-Command", ps])
+    if rc != 0:
+        raise RuntimeError(f"Could not import PFX certificate: {out[:300]}")
+    thumbprint = out.strip().splitlines()[-1].strip().upper()
+    if not re.fullmatch(r"[0-9A-F]{40}", thumbprint):
+        raise RuntimeError("Unexpected certificate thumbprint")
+    return thumbprint
+
+
 def sign(
     exe: Path,
     signtool: Path,
@@ -101,16 +120,16 @@ def sign(
     if not exe.is_file():
         raise FileNotFoundError(exe)
     cmd = [str(signtool), "sign", "/fd", "sha256", "/tr", timestamp_url, "/td", "sha256"]
-    secret: str | None = None
     if pfx is not None:
-        secret = os.environ.get("MM_SIGNING_PASSWORD", "")
-        if not secret:
+        if not os.environ.get("MM_SIGNING_PASSWORD"):
             raise RuntimeError("Set MM_SIGNING_PASSWORD in the environment to use --pfx")
-        cmd += ["/f", str(pfx), "/p", secret]
+        thumbprint = import_pfx(pfx)
+        cmd += ["/s", "MY", "/sha1", thumbprint]
     elif thumbprint is not None:
         cmd += ["/s", "MY", "/sha1", thumbprint]
     else:
         raise RuntimeError("Provide --pfx or --self-signed to sign")
+    secret: str | None = None
     cmd.append(str(exe))
     rc, out = _run(cmd, secret=secret)
     if out:

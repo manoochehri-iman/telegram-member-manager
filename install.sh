@@ -35,9 +35,6 @@ if [ -z "$MM_CODE" ] || [ ! -f "app/locales/${MM_CODE}.json" ]; then
     exit 1
 fi
 
-msg inst_header
-echo
-
 if ! command -v python3 >/dev/null 2>&1; then
     echo "[!] Python 3.11+ is required: https://www.python.org/downloads/"
     exit 1
@@ -47,6 +44,9 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
     echo "[!] Python 3.11+ is required: https://www.python.org/downloads/"
     exit 1
 }
+
+msg inst_header
+echo
 msg inst_ready
 
 if [ ! -d .venv ]; then
