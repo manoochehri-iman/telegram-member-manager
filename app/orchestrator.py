@@ -53,6 +53,8 @@ class Orchestrator:
                 log.warning("notification failed: %s", exc)
 
     async def add_source(self, raw_link: str, join_now: bool = True) -> str:
+        if self.is_running:
+            raise RuntimeError(t(self.lang, "orch_already_running"))
         ref = parse_chat_link(raw_link)
         entity, acc_id = (None, None)
         if join_now:
@@ -107,6 +109,8 @@ class Orchestrator:
         raise RuntimeError(t(self.lang, "orch_target_no_admin"))
 
     async def set_target(self, raw_link: str) -> str:
+        if self.is_running:
+            raise RuntimeError(t(self.lang, "orch_already_running"))
         ref = parse_chat_link(raw_link)
         entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
         if entity is None:

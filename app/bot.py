@@ -50,7 +50,7 @@ class AdminMiddleware(BaseMiddleware):
 
     async def __call__(self, handler: Any, event: Any, data: dict[str, Any]) -> Any:
         user = data.get("event_from_user")
-        if settings.admin_ids and (not user or user.id not in settings.admin_ids):
+        if not user or user.id not in settings.admin_ids:
             text = t(self.lang(user), "admin_denied")
             if isinstance(event, types.Message):
                 await event.answer(text)
@@ -310,6 +310,9 @@ class ControlBot:
                 await msg.answer(t(lang, "usage_addsource"))
                 return
             self.orch.lang = lang
+            if self.orch.is_running:
+                await msg.answer(t(lang, "warn_prefix", error=t(lang, "orch_already_running")))
+                return
             await msg.answer(t(lang, "processing_source"))
             try:
                 result = await self.orch.add_source(command.args.strip())
@@ -324,6 +327,9 @@ class ControlBot:
                 await msg.answer(t(lang, "usage_settarget"))
                 return
             self.orch.lang = lang
+            if self.orch.is_running:
+                await msg.answer(t(lang, "warn_prefix", error=t(lang, "orch_already_running")))
+                return
             await msg.answer(t(lang, "processing_target"))
             try:
                 result = await self.orch.set_target(command.args.strip())
@@ -417,6 +423,14 @@ class ControlBot:
                 self.db.set_flag("setup_step", "lang")
                 await self._setup_reply(cq, t(lang, "setup_lang_ask"), step="lang", lang=lang)
             elif action == "collect":
+                if self.orch.is_running:
+                    await cq.answer()
+                    await self._setup_reply(
+                        cq,
+                        t(lang, "warn_prefix", error=t(lang, "orch_already_running")),
+                        step="idle", lang=lang,
+                    )
+                    return
                 if not self.db.list_chats("source"):
                     await self._setup_reply(cq, t(lang, "setup_need_source"), step="idle", lang=lang)
                     return
@@ -460,6 +474,13 @@ class ControlBot:
                 await self._setup_reply(msg, t(code, "setup_lang_ok", lang=code), step="idle", lang=code)
                 return
             self.orch.lang = lang
+            if self.orch.is_running:
+                await self._setup_reply(
+                    msg,
+                    t(lang, "warn_prefix", error=t(lang, "orch_already_running")),
+                    step=step, lang=lang,
+                )
+                return
             try:
                 result = (
                     await self.orch.add_source(text)

@@ -63,6 +63,19 @@ class Settings(BaseSettings):
     # Runtime
     log_level: str = "INFO"
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: Any,
+        env_settings: Any,
+        dotenv_settings: Any,
+        file_secret_settings: Any,
+    ) -> tuple[Any, ...]:
+        # Local .env is the authoritative config for a self-hosted deployment:
+        # a shell variable left over from earlier must not override /mode off.
+        return (init_settings, dotenv_settings, env_settings, file_secret_settings)
+
     @field_validator("admin_ids", mode="before")
     @classmethod
     def _parse_admin_ids(cls, value: Any) -> Any:
