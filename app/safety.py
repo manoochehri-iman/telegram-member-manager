@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from pathlib import Path
 
 from app.config import ROOT, settings
 from app.logging_setup import get_logger
+from app.permissions import restrict_private_file
 
 log = get_logger("safety")
 
@@ -24,8 +26,14 @@ def set_live_mode(enabled: bool, *, env_path: Path | None = None) -> bool:
     """
     path = Path(env_path) if env_path is not None else _ENV_FILE
     value = "true" if enabled else "false"
-    original = path.read_text(encoding="utf-8") if path.exists() else ""
+    if path.exists():
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            original = fh.read()
+    else:
+        original = ""
+    newline = "\r\n" if "\r\n" in original else "\n"
     lines = original.splitlines()
+    trailing_nl = original.endswith(("\n", "\r"))
     replaced = False
     out: list[str] = []
     for line in lines:
@@ -39,16 +47,22 @@ def set_live_mode(enabled: bool, *, env_path: Path | None = None) -> bool:
             out.append("")
         out.append(f"ENABLE_REAL_ACTIONS={value}")
 
-    tmp = path.with_name(path.name + ".tmp")
-    with tmp.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write("\n".join(out) + "\n")
-    os.replace(tmp, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".env.", dir=str(path.parent))
     try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass  # Windows relies on NTFS ACLs
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            content = newline.join(out) + (newline if trailing_nl or not original else "")
+            fh.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    restrict_private_file(path)
 
     settings.enable_real_actions = enabled
+    # Keep child processes spawned from this process consistent with .env.
+    if path == _ENV_FILE:
+        os.environ["ENABLE_REAL_ACTIONS"] = value
     log.info("safety mode set to %s", "LIVE" if enabled else "DRY-RUN")
     return enabled
 

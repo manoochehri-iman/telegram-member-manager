@@ -35,6 +35,7 @@ flowchart LR
     cli["cli.py"]
     collector["collector.py"]
     config["config.py"]
+    control["control.py"]
     db["db.py"]
     i18n["i18n.py"]
     joiner["joiner.py"]
@@ -42,6 +43,7 @@ flowchart LR
     migrator["migrator.py"]
     models["models.py"]
     orchestrator["orchestrator.py"]
+    permissions["permissions.py"]
     rate_limiter["rate_limiter.py"]
     runtime["runtime.py"]
     safety["safety.py"]
@@ -70,12 +72,14 @@ flowchart LR
   cli --> setup_wizard
   collector --> account_manager
   collector --> config
+  collector --> control
   collector --> db
   collector --> logging_setup
   collector --> models
   db --> config
   db --> logging_setup
   db --> models
+  db --> permissions
   joiner --> account_manager
   joiner --> config
   joiner --> db
@@ -84,6 +88,7 @@ flowchart LR
   joiner --> rate_limiter
   logging_setup --> account_manager
   logging_setup --> config
+  logging_setup --> permissions
   migrator --> account_manager
   migrator --> config
   migrator --> db
@@ -93,6 +98,7 @@ flowchart LR
   orchestrator --> account_manager
   orchestrator --> collector
   orchestrator --> config
+  orchestrator --> control
   orchestrator --> db
   orchestrator --> i18n
   orchestrator --> joiner
@@ -110,9 +116,11 @@ flowchart LR
   runtime --> rate_limiter
   safety --> config
   safety --> logging_setup
+  safety --> permissions
   setup_wizard --> config
   setup_wizard --> i18n
   setup_wizard --> logging_setup
+  setup_wizard --> permissions
   setup_wizard --> runtime
   end
   telethon["Telethon (MTProto)"]

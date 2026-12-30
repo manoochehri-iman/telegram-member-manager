@@ -126,14 +126,20 @@ Or in VS Code: **Terminal → Run Task → Generate architecture graph**.
 """
 
 
+def _write_lf(path: Path, content: str) -> None:
+    # Always emit LF to match .gitattributes (eol=lf), even on Windows.
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(content)
+
+
 def main() -> None:
     DOCS.mkdir(exist_ok=True)
     graph = build_module_graph()
-    (DOCS / "module_graph.mmd").write_text(graph, encoding="utf-8")
-    (DOCS / "flow.mmd").write_text(FLOW_MMD, encoding="utf-8")
-    (DOCS / "ARCHITECTURE.md").write_text(
+    _write_lf(DOCS / "module_graph.mmd", graph)
+    _write_lf(DOCS / "flow.mmd", FLOW_MMD)
+    _write_lf(
+        DOCS / "ARCHITECTURE.md",
         ARCHITECTURE_MD.format(flow=FLOW_MMD.strip(), graph=graph.strip()),
-        encoding="utf-8",
     )
     print("Generated docs/module_graph.mmd, docs/flow.mmd, docs/ARCHITECTURE.md")
 

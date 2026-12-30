@@ -8,10 +8,11 @@ from typing import Any, Awaitable, Callable
 from app.account_manager import AccountPool
 from app.collector import Collector
 from app.config import settings
+from app.control import should_stop, wait_while_paused
 from app.db import Database
 from app.i18n import t
 from app.joiner import Joiner, parse_chat_link
-from app.logging_setup import get_logger, safe_error
+from app.logging_setup import get_logger, redact, safe_error
 from app.migrator import Migrator
 from app.models import ChatKind, JobKind, JobStatus
 from app.rate_limiter import RateLimiter
@@ -53,6 +54,8 @@ class Orchestrator:
                 log.warning("notification failed: %s", exc)
 
     async def add_source(self, raw_link: str, join_now: bool = True) -> str:
+        if self.is_running:
+            raise RuntimeError(t(self.lang, "orch_already_running"))
         ref = parse_chat_link(raw_link)
         entity, acc_id = (None, None)
         if join_now:
@@ -76,12 +79,49 @@ class Orchestrator:
         )
         return t(self.lang, "orch_source_added", title=chat.title or ref.label, id=chat.entity_id)
 
+    async def _target_admin_ids(self, entity: Any) -> list[int]:
+        """Connected accounts that administer ``entity`` (read-only check)."""
+        return [
+            a.id for a in self.db.list_accounts()
+            if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
+        ]
+
+    async def _ensure_target_owned(self) -> None:
+        """Re-check ownership before migration; admin rights can be revoked later."""
+        if not settings.owned_target_only:
+            return
+        target = self.db.get_target_chat()
+        if not target:
+            return
+        for acc in self.db.list_accounts():
+            client = self.pool.client(acc.id)
+            if not client:
+                continue
+            try:
+                try:
+                    entity = await client.get_entity(target.entity_id)
+                except ValueError:
+                    await client.get_dialogs(limit=None)
+                    entity = await client.get_entity(target.entity_id)
+            except Exception:
+                continue
+            if await self.pool.check_admin(acc.id, entity):
+                return
+        raise RuntimeError(t(self.lang, "orch_target_no_admin"))
+
     async def set_target(self, raw_link: str) -> str:
+        if self.is_running:
+            raise RuntimeError(t(self.lang, "orch_already_running"))
         ref = parse_chat_link(raw_link)
         entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
         if entity is None:
             self.db.add_pending_chat(raw_link.strip(), ChatKind.TARGET)
             raise RuntimeError(t(self.lang, "orch_target_pending"))
+        # Validate before touching the existing target, and in DRY-RUN too:
+        # ownership must be known before LIVE is ever enabled.
+        if settings.owned_target_only and self.pool.pick_any_connected():
+            if not await self._target_admin_ids(entity):
+                raise RuntimeError(t(self.lang, "orch_target_no_admin"))
         self.db.clear_chat_kind("target")
         chat = self.db.upsert_chat(
             entity.id,
@@ -91,14 +131,6 @@ class Orchestrator:
             kind=ChatKind.TARGET,
             joined_by=acc_id,
         )
-        if settings.owned_target_only and settings.enable_real_actions:
-            admins = [
-                a.id for a in self.db.list_accounts()
-                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
-            ]
-            if not admins:
-                self.db.clear_kind_for_entity(chat.entity_id)
-                raise RuntimeError(t(self.lang, "orch_target_no_admin"))
         return t(self.lang, "orch_target_set", title=chat.title or ref.label, id=chat.entity_id)
 
     def start(
@@ -119,7 +151,7 @@ class Orchestrator:
         )
         self.active_job_id = job_id
         self.active_task = asyncio.create_task(
-            self._execute(job_id, kind, limit=limit, lookback_days=lookback_days)
+            self._execute(job_id, kind, created_by=created_by, limit=limit, lookback_days=lookback_days)
         )
         return job_id
 
@@ -127,6 +159,7 @@ class Orchestrator:
         self,
         job_id: int,
         kind: JobKind,
+        created_by: int | None = None,
         limit: int | None = None,
         lookback_days: int | None = None,
     ) -> None:
@@ -134,11 +167,11 @@ class Orchestrator:
         try:
             await self._send(t(self.lang, "orch_job_started", id=job_id, kind=kind.value))
 
-            if kind in (JobKind.FULL, JobKind.JOIN):
+            if kind in (JobKind.FULL, JobKind.JOIN) and await self._stage_allowed():
                 joined = await self._join_sources()
                 await self._send(t(self.lang, "orch_joined", count=joined))
 
-            if kind in (JobKind.FULL, JobKind.COLLECT):
+            if kind in (JobKind.FULL, JobKind.COLLECT) and await self._stage_allowed():
                 results = await self.collector.collect_all(lookback_days=lookback_days)
                 total_new = sum(r.get("new_events", 0) for r in results)
                 errors = [f"{r['chat_id']}: {r['error']}" for r in results if "error" in r]
@@ -150,9 +183,10 @@ class Orchestrator:
                     + (("\n" + t(self.lang, "orch_collect_errors", errors=", ".join(errors))) if errors else "")
                 )
 
-            if kind in (JobKind.FULL, JobKind.MIGRATE):
+            if kind in (JobKind.FULL, JobKind.MIGRATE) and await self._stage_allowed():
                 try:
-                    mig_job_id = self.migrator.create_job(limit=limit, created_by=self.active_job_id)
+                    await self._ensure_target_owned()
+                    mig_job_id = self.migrator.create_job(limit=limit, created_by=created_by)
                 except RuntimeError as exc:
                     await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
                 else:
@@ -173,12 +207,16 @@ class Orchestrator:
                 self.db.update_job(job_id, JobStatus.COMPLETED)
             await self._send(t(self.lang, "orch_job_finished", id=job_id))
         except Exception as exc:
-            log.exception("pipeline job=%s failed", job_id)
-            self.db.update_job(job_id, JobStatus.FAILED, str(exc))
-            await self._send(t(self.lang, "orch_job_failed", id=job_id, error=safe_error(exc)))
+            reason = redact(safe_error(exc))[:160]
+            log.error("pipeline job=%s failed: %s", job_id, reason)
+            self.db.update_job(job_id, JobStatus.FAILED, reason)
+            await self._send(t(self.lang, "orch_job_failed", id=job_id, error=reason))
         finally:
             self.active_task = None
             self.active_job_id = None
+
+    async def _stage_allowed(self) -> bool:
+        return not should_stop(self.db) and await wait_while_paused(self.db)
 
     async def _join_sources(self) -> int:
         if not settings.enable_real_actions:
@@ -187,34 +225,35 @@ class Orchestrator:
 
         # First resolve links that could not be joined during DRY-RUN setup.
         for pending in self.db.list_pending_chats():
+            if not await self._stage_allowed():
+                break
             try:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
                 if entity is not None:
                     if pending["kind"] == ChatKind.TARGET:
-                        if settings.owned_target_only and settings.enable_real_actions:
-                            admins = [
-                                a.id for a in self.db.list_accounts()
-                                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
-                            ]
-                            if not admins:
-                                log.warning("pending target %s rejected: no connected account is admin", entity.id)
-                                continue
+                        if settings.owned_target_only and not await self._target_admin_ids(entity):
+                            log.warning("pending target %s rejected: no connected account is admin", entity.id)
+                            continue
                         self.db.clear_chat_kind("target")
                         with self.db.connect() as conn:
                             conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))
                     self.db.remove_pending_chat(pending["link"])
                     count += 1
             except Exception as exc:
-                log.warning("pending join %s failed: %s", pending["link"], exc)
+                log.warning("pending join %s failed: %s", redact(pending["link"]), safe_error(exc))
 
         sources = self.db.list_chats("source")
         for chat in sources:
+            if not await self._stage_allowed():
+                break
             link = link_for_chat(chat.username, chat.invite_hash)
             if not link:
                 continue
             try:
                 if settings.join_all_accounts_to_sources:
                     for acc in self.db.list_accounts():
+                        if not await self._stage_allowed():
+                            break
                         if self.pool.client(acc.id):
                             await self.joiner.join(link, ChatKind.SOURCE)
                             count += 1

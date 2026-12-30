@@ -165,7 +165,7 @@ See `.env.example` for the full list (scan caps, jitter, `PeerFlood` cooldown, `
 - **Ownership check:** with `OWNED_TARGET_ONLY=true` (default), migration requires at least one connected account to administer the target.
 - **Anti-flood:** global and per-account delays with jitter, hourly/daily quotas, `FloodWait` handling, `PeerFlood` cooldowns with handoff between accounts, and permanent skips for privacy-restricted/deactivated users.
 - **Resumable:** SQLite in WAL mode stores accounts, chats, members, jobs, and job items. Interrupted migrations resume on the next `/migrate` or `/run`; `pause`/`resume`/`stop` survive restarts.
-- **Logs:** console and rotating file logs redact phone numbers, `API_HASH`, bot tokens, and invite links; the log file is created with owner-only permissions.
+- **Logs and local files:** console and rotating file logs redact phone numbers, `API_HASH`, bot tokens, and every invite-link form (including `joinchat` and `c/<id>/<hash>`); `.env`, sessions, `data/state.db`, and logs are restricted to the current OS user (POSIX `0600` / Windows NTFS owner-only ACL).
 
 ## Languages
 
@@ -180,11 +180,11 @@ Generated Mermaid sources are committed under `docs/`: `module_graph.mmd`, `flow
 ## Development
 
 ```bash
-python -m unittest discover -s tests -v    # 50 tests
+python -m unittest discover -s tests -v    # 73 tests
 python tools/build_exe.py                  # build dist/MemberManager.exe (needs pyinstaller==6.22.3)
 ```
 
-Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `tools/sign_exe.py`, `install.bat`, `install.sh`, `run.bat`.
+Layout: `app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `control.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `permissions.py`, `safety.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `tools/sign_exe.py`, `install.bat`, `install.sh`, `run.bat`.
 
 **One process per session file:** don't run the bot and a CLI command against the same Telethon `.session` at the same time; stop the bot first or the session DB may report `database is locked`.
 

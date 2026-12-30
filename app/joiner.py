@@ -27,7 +27,7 @@ class ChatRef:
     @property
     def label(self) -> str:
         if self.mode == "invite":
-            return f"private invite (+{str(self.value)[:8]}…)"
+            return "private invite (hash withheld)"
         if self.mode == "entity_id":
             return f"id:{self.value}"
         return f"@{self.value}"
