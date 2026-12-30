@@ -194,6 +194,7 @@ class Collector:
                 res = await self.collect_chat(chat, acc, lookback_days, max_messages)
                 results.append(res)
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 log.error("collection failed for chat=%s: %s", chat.id, reason)
                 results.append({"chat_id": chat.id, "title": chat.title, "error": reason})
