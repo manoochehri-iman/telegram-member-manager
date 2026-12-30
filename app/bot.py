@@ -64,6 +64,34 @@ def mode_badge() -> str:
     return "🟢 LIVE" if settings.enable_real_actions else "🔒 DRY-RUN"
 
 
+MAX_MESSAGE_LEN = 4096
+
+
+def split_message(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
+    """Split text into Telegram-sized chunks, preferring line boundaries."""
+    if limit <= 0:
+        raise ValueError("limit must be positive")
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        candidate = line if not current else current + "\n" + line
+        if len(candidate) <= limit:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        while len(line) > limit:
+            chunks.append(line[:limit])
+            line = line[limit:]
+        current = line
+    if current or not chunks:
+        chunks.append(current)
+    return chunks
+
+
 class ControlBot:
     def __init__(self, db: Database, pool: AccountPool, orch: Orchestrator) -> None:
         self.db = db
@@ -77,10 +105,12 @@ class ControlBot:
 
         async def notify(text: str) -> None:
             for admin_id in settings.admin_ids:
-                try:
-                    await self.bot.send_message(admin_id, text)
-                except Exception as exc:
-                    log.warning("notify admin=%s failed: %s", admin_id, exc)
+                for chunk in split_message(text):
+                    try:
+                        await self.bot.send_message(admin_id, chunk)
+                    except Exception as exc:
+                        log.warning("notify admin=%s failed: %s", admin_id, exc)
+                        break
 
         self.orch.notify = notify
         self.orch.lang = self._lang(settings.admin_ids[0] if settings.admin_ids else None)
@@ -269,7 +299,8 @@ class ControlBot:
                     f"#{a.id} {redact(a.phone)} | {a.status} ({connected}) | "
                     f"today={a.adds_today} 1h={a.adds_last_hour} | flood_until={a.flood_until or '-'}"
                 )
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("sources"))
         async def cmd_sources(msg: types.Message) -> None:
@@ -289,7 +320,8 @@ class ControlBot:
                 lines.append(t(lang, "sources_pending"))
                 for p in pending:
                     lines.append(f"  {redact(p['link'])} ({p['kind']})")
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("target"))
         async def cmd_target(msg: types.Message) -> None:
@@ -402,7 +434,8 @@ class ControlBot:
             ]
             for j in jobs:
                 lines.append(f"  #{j['id']} {j['kind']}: {j['status']} ({j['created_at']})")
-            await msg.answer("\n".join(lines))
+            for chunk in split_message("\n".join(lines)):
+                await msg.answer(chunk)
 
         @dp.message(Command("setup"))
         async def cmd_setup(msg: types.Message) -> None:
