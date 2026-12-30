@@ -114,17 +114,23 @@ class Collector:
                     if cached is MISSING:
                         try:
                             sender = await msg.get_sender()
-                            member = (
-                                MemberRecord.from_telethon(sender)
-                                if getattr(sender, "id", None) == uid
-                                else MemberRecord(user_id=uid)
-                            )
+                            if sender is None or getattr(sender, "deleted", False):
+                                # Deleted / deactivated accounts are not valid targets.
+                                member = None
+                            else:
+                                member = (
+                                    MemberRecord.from_telethon(sender)
+                                    if getattr(sender, "id", None) == uid
+                                    else MemberRecord(user_id=uid)
+                                )
                         except Exception:
                             member = MemberRecord(user_id=uid)
                         sender_cache[uid] = member
                     else:
                         member = cached
 
+                    if member is None:
+                        continue
                     if settings.skip_bots and member.is_bot:
                         continue
 
