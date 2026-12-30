@@ -133,6 +133,27 @@ class Orchestrator:
         )
         return t(self.lang, "orch_target_set", title=chat.title or ref.label, id=chat.entity_id)
 
+    def _validate_start(
+        self,
+        kind: JobKind,
+        limit: int | None,
+        lookback_days: int | None,
+    ) -> None:
+        """Validate prerequisites before touching any database flag or job row."""
+        if settings.enable_real_actions and not settings.api_credentials_ok:
+            raise RuntimeError("LIVE mode requires valid API_ID and API_HASH")
+        if kind in (JobKind.COLLECT, JobKind.FULL) and lookback_days is not None:
+            if isinstance(lookback_days, bool) or not isinstance(lookback_days, int) or lookback_days <= 0:
+                raise RuntimeError("lookback_days must be a positive integer")
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+                raise RuntimeError("limit must be a positive integer")
+        if kind in (JobKind.MIGRATE, JobKind.FULL):
+            if not self.db.get_target_chat():
+                raise RuntimeError("Target group is not configured. Use /settarget <link> first.")
+            if not self.db.list_members(min_messages=settings.min_messages):
+                raise RuntimeError("No active members collected yet. Run /collect first.")
+
     def start(
         self,
         kind: JobKind,
@@ -142,12 +163,15 @@ class Orchestrator:
     ) -> int:
         if self.is_running:
             raise RuntimeError(t(self.lang, "orch_already_running"))
+        # Fail before creating a job row or resetting pause/stop flags.
+        self._validate_start(kind, limit, lookback_days)
         self.db.set_flag("paused", "0")
         self.db.set_flag("stop", "0")
         job_id = self.db.create_job(
             kind,
             {"limit": limit, "lookback_days": lookback_days},
             created_by=created_by,
+            status=JobStatus.RUNNING,
         )
         self.active_job_id = job_id
         self.active_task = asyncio.create_task(
@@ -164,6 +188,8 @@ class Orchestrator:
         lookback_days: int | None = None,
     ) -> None:
         self.db.update_job(job_id, JobStatus.RUNNING)
+        outcome: JobStatus | None = None
+        outcome_error: str | None = None
         try:
             await self._send(t(self.lang, "orch_job_started", id=job_id, kind=kind.value))
 
@@ -182,13 +208,21 @@ class Orchestrator:
                     )
                     + (("\n" + t(self.lang, "orch_collect_errors", errors=", ".join(errors))) if errors else "")
                 )
+                if errors:
+                    outcome = JobStatus.PARTIAL
+                    outcome_error = redact("; ".join(errors))[:160]
 
             if kind in (JobKind.FULL, JobKind.MIGRATE) and await self._stage_allowed():
                 try:
                     await self._ensure_target_owned()
                     mig_job_id = self.migrator.create_job(limit=limit, created_by=created_by)
                 except RuntimeError as exc:
-                    await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
+                    # Localized ownership/setup message is safe once redacted;
+                    # safe_error() would hide the reason behind a generic class name.
+                    reason = redact(str(exc))[:160]
+                    await self._send(t(self.lang, "orch_migrate_skipped", error=reason))
+                    outcome = JobStatus.FAILED
+                    outcome_error = reason
                 else:
                     await self._send(t(self.lang, "orch_migrate_started", id=mig_job_id))
                     summary = await self.migrator.run_job(mig_job_id)
@@ -200,12 +234,22 @@ class Orchestrator:
                             status=summary.get("status"),
                         )
                     )
+                    sub_status = summary.get("status")
+                    if sub_status in (JobStatus.FAILED, JobStatus.PARTIAL, JobStatus.STOPPED):
+                        outcome = JobStatus(sub_status)
+                        outcome_error = redact(str(summary.get("error") or f"migration {sub_status}"))[:160]
 
             if self.db.stop_requested:
-                self.db.update_job(job_id, JobStatus.STOPPED)
+                self.db.update_job(job_id, JobStatus.STOPPED, "Stopped by operator")
+            elif outcome is not None and outcome != JobStatus.COMPLETED:
+                self.db.update_job(job_id, outcome, outcome_error)
+                await self._send(t(self.lang, "orch_job_failed", id=job_id, error=outcome_error or outcome.value))
             else:
                 self.db.update_job(job_id, JobStatus.COMPLETED)
-            await self._send(t(self.lang, "orch_job_finished", id=job_id))
+                await self._send(t(self.lang, "orch_job_finished", id=job_id))
+        except asyncio.CancelledError:
+            self.db.update_job(job_id, JobStatus.STOPPED, "Cancelled")
+            raise
         except Exception as exc:
             reason = redact(safe_error(exc))[:160]
             log.error("pipeline job=%s failed: %s", job_id, reason)

@@ -98,7 +98,6 @@ class Joiner:
                     log.warning("DRY-RUN resolve failed for %s: %s", ref.label, exc)
             return None, None
 
-        last_error: Exception | None = None
         for _ in range(max(1, len(self.db.list_accounts()) * 2)):
             acc = self.pool.pick("join")
             if not acc:
@@ -169,19 +168,16 @@ class Joiner:
                 wait = int(exc.seconds)
                 self.pool.mark_flood(acc.id, wait)
                 self.limiter.note_flood(acc.id, wait)
-                last_error = exc
-                if wait > settings.flood_wait_max_sleep:
-                    raise RuntimeError(f"Long FloodWait ({wait}s) on account={acc.id}") from exc
-                log.info("flood wait %ss on account=%s, trying another account", wait, acc.id)
+                # Stop safely instead of rotating accounts to bypass a platform limit.
+                raise RuntimeError(f"FloodWait ({wait}s) on account={acc.id}; operation stopped") from exc
 
             except errors.PeerFloodError as exc:
                 self.pool.mark_flood(acc.id, settings.peer_flood_cooldown_seconds, peer_flood=True)
-                last_error = exc
-                log.warning("peer flood on account=%s, switching account", acc.id)
+                raise RuntimeError("PeerFlood limit reached; operation stopped") from exc
 
             except Exception as exc:
                 reason = classify_error(exc)
                 log.error("join failed for %s on account=%s: %s", ref.label, acc.id, reason)
                 raise
 
-        raise RuntimeError(f"Could not join {ref.label}: {last_error}")
+        raise RuntimeError(f"Could not join {ref.label}: no eligible account completed the join")

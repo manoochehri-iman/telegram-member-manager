@@ -479,12 +479,22 @@ class Database:
             return {k: (row[k] or 0) for k in ("total", "bots", "excluded", "events")}
 
     # ── Jobs ─────────────────────────────────────────────────────────
-    def create_job(self, kind: str, payload: dict[str, Any] | None = None, created_by: int | None = None) -> int:
+    def create_job(
+        self,
+        kind: str,
+        payload: dict[str, Any] | None = None,
+        created_by: int | None = None,
+        status: str = "queued",
+    ) -> int:
         now = iso(utcnow()) or ""
         with self.connect() as conn:
             cur = conn.execute(
-                "INSERT INTO jobs(kind, status, payload, created_by, created_at) VALUES (?, 'queued', ?, ?, ?)",
-                (kind, json.dumps(payload or {}, ensure_ascii=False), created_by, now),
+                "INSERT INTO jobs(kind, status, payload, created_by, created_at, started_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    kind, status, json.dumps(payload or {}, ensure_ascii=False),
+                    created_by, now, now if status == "running" else None,
+                ),
             )
             return int(cur.lastrowid)
 
