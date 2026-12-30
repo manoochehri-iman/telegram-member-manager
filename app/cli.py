@@ -61,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("stop", help="Stop a running job at the next safe point")
     backup = sub.add_parser("backup", help="Create a WAL-consistent database backup")
     backup.add_argument("path", nargs="?", help="Backup destination file")
+    purge_one = sub.add_parser("purge-member", help="Permanently delete one member and related data")
+    purge_one.add_argument("user_id", type=int)
+    purge_one.add_argument("--yes", action="store_true", help="Confirm permanent deletion")
+    purge_bulk = sub.add_parser("purge-members", help="Permanently delete members older than N days")
+    purge_bulk.add_argument("--older-than", type=int, default=None, metavar="DAYS")
+    purge_bulk.add_argument("--yes", action="store_true", help="Confirm permanent deletion")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
     reset.add_argument("--yes", action="store_true")
     sub.add_parser("bot", help="Run control bot + workers")
@@ -123,6 +129,46 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         print(f"Backup created: {out}")
         return 0
 
+    if args.cmd == "purge-member":
+        if args.user_id <= 0:
+            print("[ERROR] user_id must be a positive integer")
+            return 1
+        result = rt.db.purge_member(args.user_id, dry_run=not args.yes)
+        if not any(result.values()):
+            print(f"No stored data for user_id={args.user_id}")
+            return 0
+        summary = (
+            f"members={result['members']} events={result['events']} "
+            f"job_items={result['job_items']}"
+        )
+        if not args.yes:
+            print(
+                f"Would permanently delete user_id={args.user_id}: {summary}; "
+                "re-run with --yes to confirm"
+            )
+            return 0
+        print(f"Purged user_id={args.user_id}: {summary}")
+        return 0
+
+    if args.cmd == "purge-members":
+        days = args.older_than if args.older_than is not None else settings.member_retention_days
+        if days <= 0:
+            print("[ERROR] provide --older-than DAYS (or set MEMBER_RETENTION_DAYS > 0)")
+            return 1
+        result = rt.db.purge_expired_members(days, dry_run=not args.yes)
+        summary = (
+            f"members={result['members']} events={result['events']} "
+            f"job_items={result['job_items']}"
+        )
+        if not args.yes:
+            print(
+                f"Would permanently delete members older than {days} days: {summary}; "
+                "re-run with --yes to confirm"
+            )
+            return 0
+        print(f"Purged members older than {days} days: {summary}")
+        return 0
+
     if args.cmd == "bot":
         from app.bot import ControlBot
         await rt.start(require_bot=True)
@@ -151,7 +197,9 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         return 0
 
-    if args.cmd not in ("reset-db", "backup", "bot", "mode", "pause", "resume", "stop") and (
+    if args.cmd not in (
+        "reset-db", "backup", "purge-member", "purge-members", "bot", "mode", "pause", "resume", "stop"
+    ) and (
         args.cmd != "check" or settings.api_credentials_ok
     ):
         try:
