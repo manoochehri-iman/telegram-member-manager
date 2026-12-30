@@ -43,9 +43,13 @@ class _DescClient:
         return gen()
 
 
-def _msg(uid: int, mid: int):
+def _msg(uid: int, mid: int, *, bot: bool = False, deleted: bool = False, sender_none: bool = False):
     async def get_sender():
-        return SimpleNamespace(id=uid, username=f"u{uid}", first_name="U", bot=False)
+        if sender_none:
+            return None
+        return SimpleNamespace(
+            id=uid, username=f"u{uid}", first_name="U", bot=bot, deleted=deleted,
+        )
 
     return SimpleNamespace(
         id=mid, date=datetime.now(timezone.utc), sender_id=uid,
@@ -112,6 +116,37 @@ class CollectorCursorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.member_stats()["events"], 2)
         self.assertEqual(
             self.db.get_chat(-100123).scan_cursor_id, 104
+        )
+
+    async def test_invalid_lookback_days_are_rejected_by_settings(self):
+        from pydantic import ValidationError
+
+        from app.config import Settings
+
+        for bad in (0, -5):
+            with self.assertRaises(ValidationError):
+                Settings(collect_lookback_days=bad, _env_file=None)
+        self.assertEqual(Settings(collect_lookback_days=7, _env_file=None).collect_lookback_days, 7)
+
+    async def test_deleted_bots_and_unresolvable_senders_are_not_recorded(self):
+        client = _DescClient([
+            _msg(41, 101, bot=True),
+            _msg(42, 102, deleted=True),
+            _msg(43, 103, sender_none=True),
+            _msg(44, 104),
+        ])
+        self.pool.clients[self.acc.id] = client
+        collector = Collector(self.db, self.pool)
+        res = await collector.collect_chat(
+            self.db.get_chat(-100123), self.acc, lookback_days=30, max_messages=10
+        )
+        self.assertEqual(res["new_events"], 1)
+        self.assertEqual(res["unique_users"], 1)
+        stats = self.db.member_stats()
+        self.assertEqual(stats["total"], 1)
+        self.assertEqual(stats["events"], 1)
+        self.assertEqual(
+            [m.user_id for m in self.db.list_members(include_excluded=True)], [44]
         )
 
 
