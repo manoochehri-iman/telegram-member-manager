@@ -103,6 +103,42 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["cursor"], 106)
         self.assertEqual(self.db.get_account(self.acc.id).status, "cooldown")
 
+    async def test_hourly_and_daily_quotas_survive_window_rollover(self):
+        for _ in range(25):
+            self.db.record_account_use(self.acc.id, is_add=True)
+        acc = self.db.get_account(self.acc.id)
+        self.assertEqual(acc.adds_last_hour, 25)
+        self.assertEqual(acc.adds_today, 25)
+
+        # Simulate both windows expiring; the next add must start fresh windows
+        # and not keep resetting to 1 forever.
+        stale = iso(utcnow() - timedelta(days=2))
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE accounts SET hour_window_start=?, day_window_start=? WHERE id=?",
+                (stale, stale, self.acc.id),
+            )
+        self.db.record_account_use(self.acc.id, is_add=True)
+        acc = self.db.get_account(self.acc.id)
+        self.assertEqual(acc.adds_last_hour, 1)
+        self.assertEqual(acc.adds_today, 1)
+        self.assertNotEqual(acc.hour_window_start, stale)
+        self.assertNotEqual(acc.day_window_start, stale)
+
+        for _ in range(19):
+            self.db.record_account_use(self.acc.id, is_add=True)
+        acc = self.db.get_account(self.acc.id)
+        self.assertEqual(acc.adds_last_hour, 20)
+
+    async def test_corrupt_window_timestamps_do_not_crash(self):
+        with self.db.connect() as conn:
+            conn.execute(
+                "UPDATE accounts SET hour_window_start='bad', day_window_start='bad' WHERE id=?",
+                (self.acc.id,),
+            )
+        self.db.record_account_use(self.acc.id, is_add=True)
+        self.assertEqual(self.db.get_account(self.acc.id).adds_last_hour, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

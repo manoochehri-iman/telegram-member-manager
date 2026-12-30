@@ -262,10 +262,18 @@ class Database:
             ).fetchone()
             if not row:
                 return
-            hour_start = parse_dt(row["hour_window_start"])
-            day_start = parse_dt(row["day_window_start"])
-            hour_count = row["adds_last_hour"] if hour_start and now - hour_start < timedelta(hours=1) else 0
-            day_count = row["adds_today"] if day_start and now.date() == day_start.date() else 0
+            try:
+                hour_start = parse_dt(row["hour_window_start"]) if row["hour_window_start"] else None
+            except ValueError:
+                hour_start = None
+            try:
+                day_start = parse_dt(row["day_window_start"]) if row["day_window_start"] else None
+            except ValueError:
+                day_start = None
+            hour_active = bool(hour_start) and now - hour_start < timedelta(hours=1)
+            day_active = bool(day_start) and now.date() == day_start.date()
+            hour_count = row["adds_last_hour"] if hour_active else 0
+            day_count = row["adds_today"] if day_active else 0
             if is_add:
                 hour_count += 1
                 day_count += 1
@@ -278,8 +286,8 @@ class Database:
                     iso(now),
                     hour_count,
                     day_count,
-                    iso(hour_start or now),
-                    iso(day_start or now),
+                    iso(hour_start if hour_active else now),
+                    iso(day_start if day_active else now),
                     account_id,
                 ),
             )
