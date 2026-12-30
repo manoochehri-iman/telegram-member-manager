@@ -76,12 +76,47 @@ class Orchestrator:
         )
         return t(self.lang, "orch_source_added", title=chat.title or ref.label, id=chat.entity_id)
 
+    async def _target_admin_ids(self, entity: Any) -> list[int]:
+        """Connected accounts that administer ``entity`` (read-only check)."""
+        return [
+            a.id for a in self.db.list_accounts()
+            if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
+        ]
+
+    async def _ensure_target_owned(self) -> None:
+        """Re-check ownership before migration; admin rights can be revoked later."""
+        if not settings.owned_target_only:
+            return
+        target = self.db.get_target_chat()
+        if not target:
+            return
+        for acc in self.db.list_accounts():
+            client = self.pool.client(acc.id)
+            if not client:
+                continue
+            try:
+                try:
+                    entity = await client.get_entity(target.entity_id)
+                except ValueError:
+                    await client.get_dialogs(limit=None)
+                    entity = await client.get_entity(target.entity_id)
+            except Exception:
+                continue
+            if await self.pool.check_admin(acc.id, entity):
+                return
+        raise RuntimeError(t(self.lang, "orch_target_no_admin"))
+
     async def set_target(self, raw_link: str) -> str:
         ref = parse_chat_link(raw_link)
         entity, acc_id = await self.joiner.join(raw_link, ChatKind.TARGET)
         if entity is None:
             self.db.add_pending_chat(raw_link.strip(), ChatKind.TARGET)
             raise RuntimeError(t(self.lang, "orch_target_pending"))
+        # Validate before touching the existing target, and in DRY-RUN too:
+        # ownership must be known before LIVE is ever enabled.
+        if settings.owned_target_only and self.pool.pick_any_connected():
+            if not await self._target_admin_ids(entity):
+                raise RuntimeError(t(self.lang, "orch_target_no_admin"))
         self.db.clear_chat_kind("target")
         chat = self.db.upsert_chat(
             entity.id,
@@ -91,14 +126,6 @@ class Orchestrator:
             kind=ChatKind.TARGET,
             joined_by=acc_id,
         )
-        if settings.owned_target_only and settings.enable_real_actions:
-            admins = [
-                a.id for a in self.db.list_accounts()
-                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
-            ]
-            if not admins:
-                self.db.clear_kind_for_entity(chat.entity_id)
-                raise RuntimeError(t(self.lang, "orch_target_no_admin"))
         return t(self.lang, "orch_target_set", title=chat.title or ref.label, id=chat.entity_id)
 
     def start(
@@ -153,6 +180,7 @@ class Orchestrator:
 
             if kind in (JobKind.FULL, JobKind.MIGRATE):
                 try:
+                    await self._ensure_target_owned()
                     mig_job_id = self.migrator.create_job(limit=limit, created_by=created_by)
                 except RuntimeError as exc:
                     await self._send(t(self.lang, "orch_migrate_skipped", error=safe_error(exc)))
@@ -193,14 +221,9 @@ class Orchestrator:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
                 if entity is not None:
                     if pending["kind"] == ChatKind.TARGET:
-                        if settings.owned_target_only and settings.enable_real_actions:
-                            admins = [
-                                a.id for a in self.db.list_accounts()
-                                if self.pool.client(a.id) and await self.pool.check_admin(a.id, entity)
-                            ]
-                            if not admins:
-                                log.warning("pending target %s rejected: no connected account is admin", entity.id)
-                                continue
+                        if settings.owned_target_only and not await self._target_admin_ids(entity):
+                            log.warning("pending target %s rejected: no connected account is admin", entity.id)
+                            continue
                         self.db.clear_chat_kind("target")
                         with self.db.connect() as conn:
                             conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))
