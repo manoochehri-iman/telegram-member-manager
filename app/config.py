@@ -58,7 +58,6 @@ class Settings(BaseSettings):
     jitter_seconds: float = 3.0
     peer_flood_cooldown_seconds: int = 1800
     flood_wait_max_sleep: int = 600
-    worker_concurrency: int = 1
 
     # Runtime
     log_level: str = "INFO"
