@@ -52,8 +52,26 @@ class AccountPool:
     def __init__(self, db: Database) -> None:
         self.db = db
         self.clients: dict[int, TelegramClient] = {}
+        self._pending: dict[int, TelegramClient] = {}
+        self._connect_locks: dict[int, asyncio.Lock] = {}
         self._rr = itertools.cycle([])
         self.lock = asyncio.Lock()
+
+    def _connect_lock(self, account_id: int) -> asyncio.Lock:
+        lock = self._connect_locks.get(account_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._connect_locks[account_id] = lock
+        return lock
+
+    @staticmethod
+    async def _disconnect_quietly(client: TelegramClient | None) -> None:
+        if client is None:
+            return
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
 
     def _session_for(self, acc: AccountRecord):
         settings.session_path.mkdir(parents=True, exist_ok=True)
@@ -63,39 +81,51 @@ class AccountPool:
         return str(settings.session_path / acc.session_name)
 
     async def connect_account(self, acc: AccountRecord) -> TelegramClient | None:
-        if acc.id in self.clients and self.clients[acc.id].is_connected():
-            return self.clients[acc.id]
-        client = TelegramClient(
-            self._session_for(acc),
-            settings.api_id,
-            settings.api_hash,
-            flood_sleep_threshold=0,  # handle FloodWait ourselves for full control
-            connection_retries=3,
-            retry_delay=2,
-            auto_reconnect=True,
-        )
-        try:
-            await client.connect()
-            if not await client.is_user_authorized():
-                log.warning("account=%s (%s) is NOT authorized; run login first", acc.id, acc.phone)
-                self.db.set_account_status(acc.id, AccountStatus.DISCONNECTED)
-                await client.disconnect()
-                return None
-            me = await client.get_me()
-            self.clients[acc.id] = client
-            self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
-            log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
-            return client
-        except Exception as exc:
-            log.error("account=%s failed to connect: %s", acc.id, exc)
-            # Placeholder/broken API credentials are not a broken session.
-            status = AccountStatus.DISCONNECTED if not settings.api_credentials_ok else AccountStatus.ERROR
-            self.db.set_account_status(acc.id, status)
+        async with self._connect_lock(acc.id):
+            existing = self.clients.get(acc.id)
+            if existing is not None:
+                if existing.is_connected():
+                    return existing
+                # Drop a stale client before constructing its replacement so two
+                # clients never share one session file / dict slot.
+                self.clients.pop(acc.id, None)
+                await self._disconnect_quietly(existing)
+
+            client: TelegramClient | None = None
             try:
-                await client.disconnect()
-            except Exception:
-                pass
-            return None
+                client = TelegramClient(
+                    self._session_for(acc),
+                    settings.api_id,
+                    settings.api_hash,
+                    flood_sleep_threshold=0,  # handle FloodWait ourselves for full control
+                    connection_retries=3,
+                    retry_delay=2,
+                    auto_reconnect=True,
+                )
+                self._pending[id(client)] = client
+                await client.connect()
+                if not await client.is_user_authorized():
+                    log.warning("account=%s (%s) is NOT authorized; run login first", acc.id, acc.phone)
+                    self.db.set_account_status(acc.id, AccountStatus.DISCONNECTED)
+                    return None
+                me = await client.get_me()
+                self.clients[acc.id] = client
+                self._pending.pop(id(client), None)
+                self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
+                log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
+                return client
+            except Exception as exc:
+                log.error("account=%s failed to connect: %s", acc.id, exc)
+                # Placeholder/broken API credentials are not a broken session.
+                status = AccountStatus.DISCONNECTED if not settings.api_credentials_ok else AccountStatus.ERROR
+                self.db.set_account_status(acc.id, status)
+                return None
+            finally:
+                # Also runs on cancellation and on failed construction: never leave
+                # a half-connected client open unless it became the active client.
+                if client is not None and self.clients.get(acc.id) is not client:
+                    self._pending.pop(id(client), None)
+                    await self._disconnect_quietly(client)
 
     async def load_all(self) -> int:
         accounts = self.db.list_accounts()
@@ -196,8 +226,22 @@ class AccountPool:
                     getattr(entity, "creator", False)
                     or (rights is not None and getattr(rights, "invite_users", False))
                 )
+            await self.handle_auth_error(account_id, exc)
             log.debug("admin-check account=%s failed: %s", account_id, exc)
             return False
+
+    async def handle_auth_error(self, account_id: int, exc: Exception) -> bool:
+        """Invalidate an account when Telegram rejects its stored authorization."""
+        if not isinstance(exc, errors.UnauthorizedError):
+            return False
+        self.db.set_account_status(account_id, AccountStatus.DISCONNECTED)
+        client = self.clients.pop(account_id, None)
+        await self._disconnect_quietly(client)
+        log.warning(
+            "account=%s is no longer authorized (%s); marked disconnected",
+            account_id, type(exc).__name__,
+        )
+        return True
 
     # ── Interactive login / session import-export ───────────────────
     async def login(self, phone: str, session_string: str | None = None) -> AccountRecord:
@@ -219,7 +263,10 @@ class AccountPool:
             if isinstance(client.session, StringSession):
                 export = client.session.save()
             acc = self.db.add_account(real_phone, session_name, export)
+            old_client = self.clients.get(acc.id)
             self.clients[acc.id] = client
+            if old_client is not None and old_client is not client:
+                await self._disconnect_quietly(old_client)
             self._rr = itertools.cycle(list(self.clients))
             log.info("logged in account=%s phone=%s", acc.id, real_phone)
             return acc
@@ -245,11 +292,10 @@ class AccountPool:
         return result
 
     async def close(self) -> None:
-        for client in self.clients.values():
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+        pending = list(self._pending.values())
+        self._pending.clear()
+        for client in list(self.clients.values()) + pending:
+            await self._disconnect_quietly(client)
         self.clients.clear()
 
 

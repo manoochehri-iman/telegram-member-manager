@@ -253,6 +253,7 @@ class Migrator:
                 log.error("aborting job=%s: %s", job_id, abort_error)
                 break
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 attempts = int(item.get("attempts", 0)) + 1
                 if attempts < 3:

@@ -176,6 +176,7 @@ class Joiner:
                 raise RuntimeError("PeerFlood limit reached; operation stopped") from exc
 
             except Exception as exc:
+                await self.pool.handle_auth_error(acc.id, exc)
                 reason = classify_error(exc)
                 log.error("join failed for %s on account=%s: %s", ref.label, acc.id, reason)
                 raise
