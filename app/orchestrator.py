@@ -40,6 +40,7 @@ class Orchestrator:
         self.active_job_id: int | None = None
         self.notify: Callable[[str], Awaitable[None]] | None = None
         self.lang: str = "en"
+        self._join_errors: list[str] = []
 
     @property
     def is_running(self) -> bool:
@@ -196,6 +197,9 @@ class Orchestrator:
             if kind in (JobKind.FULL, JobKind.JOIN) and await self._stage_allowed():
                 joined = await self._join_sources()
                 await self._send(t(self.lang, "orch_joined", count=joined))
+                if self._join_errors:
+                    outcome = JobStatus.PARTIAL
+                    outcome_error = redact("; ".join(self._join_errors))[:160]
 
             if kind in (JobKind.FULL, JobKind.COLLECT) and await self._stage_allowed():
                 results = await self.collector.collect_all(lookback_days=lookback_days)
@@ -265,6 +269,7 @@ class Orchestrator:
     async def _join_sources(self) -> int:
         if not settings.enable_real_actions:
             return 0
+        self._join_errors = []
         count = 0
 
         # First resolve links that could not be joined during DRY-RUN setup.
@@ -284,7 +289,9 @@ class Orchestrator:
                     self.db.remove_pending_chat(pending["link"])
                     count += 1
             except Exception as exc:
-                log.warning("pending join %s failed: %s", redact(pending["link"]), safe_error(exc))
+                reason = safe_error(exc)
+                self._join_errors.append(reason)
+                log.warning("pending join %s failed: %s", redact(pending["link"]), reason)
 
         sources = self.db.list_chats("source")
         for chat in sources:
@@ -305,7 +312,9 @@ class Orchestrator:
                     await self.joiner.join(link, ChatKind.SOURCE)
                     count += 1
             except Exception as exc:
-                log.warning("join source=%s failed: %s", chat.entity_id, exc)
+                reason = safe_error(exc)
+                self._join_errors.append(reason)
+                log.warning("join source=%s failed: %s", chat.entity_id, reason)
         return count
 
     def pause(self) -> None:

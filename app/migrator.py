@@ -116,7 +116,13 @@ class Migrator:
                     (job_id,),
                 )
             self.db.update_job(job_id, JobStatus.PARTIAL, "DRY-RUN: no members were added")
-            return {"job_id": job_id, "dry_run": True, "would_add": total}
+            return {
+                "job_id": job_id,
+                "status": JobStatus.PARTIAL,
+                "error": "DRY-RUN: no members were added",
+                "dry_run": True,
+                "would_add": total,
+            }
 
         if settings.owned_target_only and not await self._target_is_owned(target_id):
             reason = "Target group is not administered by any connected account"
