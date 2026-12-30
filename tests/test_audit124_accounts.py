@@ -6,6 +6,7 @@ import asyncio
 import sqlite3
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -28,6 +29,7 @@ class _Client:
         self.connected = False
         self.disconnected = 0
         self.authorized = True
+        self.start_error: Exception | None = None
         self.gate: asyncio.Event | None = None
         self.started: asyncio.Event | None = None
 
@@ -43,6 +45,10 @@ class _Client:
 
     async def is_user_authorized(self) -> bool:
         return self.authorized
+
+    async def start(self, phone: str | None = None) -> None:
+        if self.start_error is not None:
+            raise self.start_error
 
     async def get_me(self):
         return SimpleNamespace(id=999, phone=self.phone, first_name="Test")
@@ -193,6 +199,50 @@ class AccountLifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(created), 1)
         self.assertIs(self.pool.clients[acc.id], created[0])
         self.assertEqual(old.disconnected, 1)
+        self.assertEqual(self.db.get_account(acc.id).status, "active")
+
+    async def test_login_failure_keeps_existing_account_and_disconnects_new_client(self):
+        acc = self.db.add_account("+989121234567", "login_fail_session")
+        old = _Client()
+        old.connected = True
+        self.pool.clients[acc.id] = old
+        created: list[_Client] = []
+
+        def factory(session, api_id, api_hash, **kwargs):
+            client = _Client()
+            client.authorized = False
+            client.start_error = RuntimeError("bad login code")
+            created.append(client)
+            return client
+
+        with patch("app.account_manager.TelegramClient", side_effect=factory):
+            with self.assertRaises(RuntimeError):
+                await self.pool.login("+989121234567")
+
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].disconnected, 1)
+        self.assertIs(self.pool.clients[acc.id], old)
+        self.assertEqual(old.disconnected, 0)
+        self.assertEqual(self.db.get_account(acc.id).status, "active")
+
+    async def test_reconnect_preserves_active_cooldown_until_flood_expires(self):
+        acc = self.db.add_account("+989121234567", "cool_session")
+        self.db.set_account_flood(acc.id, utcnow() + timedelta(hours=1), "cooldown")
+        created: list[_Client] = []
+
+        def factory(session, api_id, api_hash, **kwargs):
+            client = _Client()
+            created.append(client)
+            return client
+
+        with patch("app.account_manager.TelegramClient", side_effect=factory):
+            await self.pool.connect_account(self.db.get_account(acc.id))
+        self.assertEqual(self.db.get_account(acc.id).status, "cooldown")
+
+        self.db.set_account_flood(acc.id, utcnow() - timedelta(seconds=1), "cooldown")
+        restarted = AccountPool(self.db)
+        with patch("app.account_manager.TelegramClient", side_effect=factory):
+            await restarted.connect_account(self.db.get_account(acc.id))
         self.assertEqual(self.db.get_account(acc.id).status, "active")
 
     async def test_auth_error_invalidates_account_and_drops_client(self):
