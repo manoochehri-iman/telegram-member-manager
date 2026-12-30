@@ -67,10 +67,37 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+async def _shutdown(rt: Runtime) -> None:
+    """Stop an in-flight job cleanly and release client connections on exit/interrupt."""
+    task = rt.orch.active_task
+    if task is not None and not task.done():
+        try:
+            rt.orch.stop()
+        except Exception as exc:
+            log.warning("stop request during shutdown failed: %s", safe_error(exc))
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            log.warning("in-flight job shutdown failed: %s", safe_error(exc))
+    try:
+        await rt.stop()
+    except Exception as exc:
+        log.warning("runtime shutdown failed: %s", safe_error(exc))
+
+
 async def run_async(args: argparse.Namespace) -> int:
     setup_logging()
     rt = Runtime()
+    try:
+        return await _run_command(args, rt)
+    finally:
+        await _shutdown(rt)
 
+
+async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
     if args.cmd == "reset-db":
         if not getattr(args, "yes", False):
             print("Use: python -m app.cli reset-db --yes")
