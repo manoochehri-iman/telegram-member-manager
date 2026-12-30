@@ -154,6 +154,11 @@ class BotLongMessageTests(unittest.IsolatedAsyncioTestCase):
         warn_texts = [c.args[0] for c in second_msg.answer.await_args_list]
         self.assertTrue(any("⚠️" in text and "already running" in text for text in warn_texts))
 
+    async def test_notify_send_failure_does_not_raise(self):
+        self.fake_bot.send_message.side_effect = RuntimeError("telegram unavailable")
+        await self.orch.notify("job finished")
+        self.fake_bot.send_message.assert_awaited_once()
+
     async def test_notify_splits_long_orchestrator_messages(self):
         self.assertIsNotNone(self.orch.notify)
         text = "\n".join(f"row-{i:04d} " + "q" * 60 for i in range(150))
