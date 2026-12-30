@@ -52,3 +52,28 @@ def restrict_private_file(path: Path | str) -> None:
             _log.debug("ACL restriction skipped for %s: %s", p.name, res.stderr.strip()[:120])
     except OSError as exc:
         _log.debug("ACL restriction skipped for %s: %s", p.name, exc)
+
+
+def restrict_private_dir(path: Path | str) -> None:
+    """Restrict a private directory and everything already in it to the current user."""
+    p = Path(path)
+    if not p.is_dir():
+        return
+    try:
+        os.chmod(p, 0o700)
+    except OSError:
+        pass
+    if sys.platform != "win32":
+        return
+    sid = _current_sid()
+    if not sid:
+        return
+    try:
+        res = subprocess.run(
+            ["icacls", str(p), "/inheritance:r", "/grant:r", f"*{sid}:(F)", "/T"],
+            capture_output=True, text=True, errors="replace", check=False,
+        )
+        if res.returncode != 0:
+            _log.debug("ACL restriction skipped for dir %s: %s", p.name, res.stderr.strip()[:120])
+    except OSError as exc:
+        _log.debug("ACL restriction skipped for dir %s: %s", p.name, exc)

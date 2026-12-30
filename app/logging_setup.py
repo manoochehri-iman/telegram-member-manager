@@ -8,7 +8,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 
 from app.config import settings
-from app.permissions import restrict_private_file
+from app.permissions import restrict_private_dir, restrict_private_file
 
 # Patterns for data that must never appear in logs or user-facing chat messages.
 _PHONE_RE = re.compile(r"(?<!\d)\+?\d[\d\s\-().]{7,}\d(?!\d)")
@@ -66,6 +66,7 @@ def safe_error(exc: Exception) -> str:
 
 def setup_logging() -> logging.Logger:
     settings.log_path.mkdir(parents=True, exist_ok=True)
+    restrict_private_dir(settings.log_path)
     log_file = settings.log_path / "app.log"
 
     root = logging.getLogger("app")

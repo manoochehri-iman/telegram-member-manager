@@ -11,7 +11,7 @@ from typing import Any, Iterator
 
 from app.config import settings
 from app.logging_setup import get_logger
-from app.permissions import restrict_private_file
+from app.permissions import restrict_private_dir, restrict_private_file
 from app.models import AccountRecord, ChatRecord, MemberRecord, iso, parse_dt, utcnow
 
 log = get_logger("db")
@@ -148,6 +148,7 @@ class Database:
     def _init(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+        restrict_private_dir(self.path.parent)
         restrict_private_file(self.path)
 
     # ── Pending (unresolved / dry-run) chats ─────────────────────────

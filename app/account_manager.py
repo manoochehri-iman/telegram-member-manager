@@ -20,6 +20,7 @@ from app.config import settings
 from app.db import Database
 from app.logging_setup import get_logger
 from app.models import AccountRecord, AccountStatus, iso, parse_dt, utcnow
+from app.permissions import restrict_private_dir
 
 log = get_logger("accounts")
 
@@ -56,6 +57,7 @@ class AccountPool:
 
     def _session_for(self, acc: AccountRecord):
         settings.session_path.mkdir(parents=True, exist_ok=True)
+        restrict_private_dir(settings.session_path)
         if acc.session_string:
             return StringSession(acc.session_string)
         return str(settings.session_path / acc.session_name)
@@ -203,6 +205,7 @@ class AccountPool:
         existing = self.db.get_account_by_phone(phone)
         session_name = existing.session_name if existing else phone.lstrip("+").replace(" ", "_")
         settings.session_path.mkdir(parents=True, exist_ok=True)
+        restrict_private_dir(settings.session_path)
         session = StringSession(session_string) if session_string else str(settings.session_path / session_name)
         client = TelegramClient(session, settings.api_id, settings.api_hash, flood_sleep_threshold=0)
         try:
