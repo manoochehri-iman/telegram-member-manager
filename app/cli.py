@@ -59,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("pause", help="Pause a running job at the next safe point")
     sub.add_parser("resume", help="Resume a paused job")
     sub.add_parser("stop", help="Stop a running job at the next safe point")
+    backup = sub.add_parser("backup", help="Create a WAL-consistent database backup")
+    backup.add_argument("path", nargs="?", help="Backup destination file")
     reset = sub.add_parser("reset-db", help="Delete all local state (requires --yes)")
     reset.add_argument("--yes", action="store_true")
     sub.add_parser("bot", help="Run control bot + workers")
@@ -73,10 +75,25 @@ async def run_async(args: argparse.Namespace) -> int:
         if not getattr(args, "yes", False):
             print("Use: python -m app.cli reset-db --yes")
             return 1
+        if rt.db.path.resolve() != settings.db_file.resolve():
+            print("[ERROR] Refusing to delete unexpected database path")
+            return 1
         rt.db.path.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm"):
             rt.db.path.with_name(rt.db.path.name + suffix).unlink(missing_ok=True)
         print("Database removed.")
+        return 0
+
+    if args.cmd == "backup":
+        from pathlib import Path
+
+        dest = Path(args.path) if args.path else settings.db_file.with_suffix(".backup.db")
+        try:
+            out = rt.db.backup(dest)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[ERROR] backup failed: {redact(str(exc))[:160]}")
+            return 1
+        print(f"Backup created: {out}")
         return 0
 
     if args.cmd == "bot":
@@ -107,7 +124,7 @@ async def run_async(args: argparse.Namespace) -> int:
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         return 0
 
-    if args.cmd not in ("reset-db", "bot", "mode", "pause", "resume", "stop") and (
+    if args.cmd not in ("reset-db", "backup", "bot", "mode", "pause", "resume", "stop") and (
         args.cmd != "check" or settings.api_credentials_ok
     ):
         try:
