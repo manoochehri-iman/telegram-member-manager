@@ -62,6 +62,18 @@ class Collector:
         new_events = 0
         unique_users: set[int] = set()
         sender_cache: dict[int, MemberRecord | None] = {}
+        cap = settings.max_active_per_source
+        known_active = self.db.active_member_count(chat.id) if cap > 0 else 0
+        if cap > 0 and known_active >= cap:
+            log.info("source cap %s already reached for chat=%s", cap, chat.id)
+            return {
+                "chat_id": chat.id,
+                "title": chat.title,
+                "scanned": 0,
+                "new_events": 0,
+                "unique_users": known_active,
+                "cursor": cursor,
+            }
 
         log.info(
             "collecting chat=%s (%s) account=%s cursor=%s lookback=%sd limit=%s",
@@ -128,10 +140,7 @@ class Collector:
                     if batch_count % 500 == 0 and min_seen is not None:
                         self.db.update_scan_cursor(chat.id, min_seen)
 
-                    if (
-                        settings.max_active_per_source > 0
-                        and len(unique_users) >= settings.max_active_per_source
-                    ):
+                    if cap > 0 and known_active + len(unique_users) >= cap:
                         break
 
                 if min_seen is not None:

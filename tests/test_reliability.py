@@ -130,6 +130,24 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         acc = self.db.get_account(self.acc.id)
         self.assertEqual(acc.adds_last_hour, 20)
 
+    async def test_source_cap_is_cumulative_across_scans(self):
+        from app.config import settings
+
+        self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        chat = self.db.get_chat(-100123)
+        collector = Collector(self.db, self.pool)
+        client = _Client(messages=[_msg(42, 101), _msg(43, 102), _msg(44, 103)])
+        self.pool.clients[self.acc.id] = client
+
+        with patch.object(settings, "max_active_per_source", 2):
+            first = await collector.collect_chat(chat, self.acc, lookback_days=30)
+            self.assertEqual(first["new_events"], 2)
+            self.assertEqual(self.db.active_member_count(chat.id), 2)
+            # Cap already reached by previously stored members: no new scan at all.
+            second = await collector.collect_chat(chat, self.acc, lookback_days=30)
+            self.assertEqual(second["scanned"], 0)
+            self.assertEqual(second["new_events"], 0)
+
     async def test_corrupt_window_timestamps_do_not_crash(self):
         with self.db.connect() as conn:
             conn.execute(

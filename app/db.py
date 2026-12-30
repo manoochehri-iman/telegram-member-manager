@@ -455,6 +455,17 @@ class Database:
                 "UPDATE members SET excluded=1, exclude_reason=? WHERE user_id=?", (reason, user_id)
             )
 
+    def active_member_count(self, chat_db_id: int) -> int:
+        """Number of distinct, non-excluded real users seen in one source chat."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT e.user_id) AS n FROM member_events e "
+                "JOIN members m ON m.user_id=e.user_id "
+                "WHERE e.chat_id=? AND m.is_bot=0 AND m.excluded=0",
+                (chat_db_id,),
+            ).fetchone()
+            return int(row["n"] or 0)
+
     def member_stats(self) -> dict[str, int]:
         with self.connect() as conn:
             row = conn.execute(
