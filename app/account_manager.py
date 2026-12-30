@@ -111,7 +111,14 @@ class AccountPool:
                 me = await client.get_me()
                 self.clients[acc.id] = client
                 self._pending.pop(id(client), None)
-                self.db.set_account_status(acc.id, AccountStatus.ACTIVE)
+                status = AccountStatus.ACTIVE
+                if acc.status == AccountStatus.COOLDOWN and acc.flood_until:
+                    try:
+                        if parse_dt(acc.flood_until) > utcnow():
+                            status = AccountStatus.COOLDOWN
+                    except ValueError:
+                        pass
+                self.db.set_account_status(acc.id, status)
                 log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
                 return client
             except Exception as exc:
