@@ -11,6 +11,7 @@ from telethon.tl.types import PeerUser
 
 from app.account_manager import AccountPool, classify_error
 from app.config import settings
+from app.control import is_paused, should_stop, wait_while_paused
 from app.db import Database
 from app.logging_setup import get_logger
 from app.models import AccountRecord, ChatRecord, MemberRecord, utcnow
@@ -44,6 +45,8 @@ class Collector:
             raise RuntimeError(f"Account {account.id} is not connected")
         days = settings.collect_lookback_days if lookback_days is None else lookback_days
         limit = settings.max_messages_per_chat if max_messages is None else max_messages
+        if days <= 0 or limit <= 0:
+            raise ValueError("lookback_days and max_messages must be positive")
         cutoff = utcnow() - timedelta(days=days)
         own_ids = self._own_user_ids()
 
@@ -59,6 +62,18 @@ class Collector:
         new_events = 0
         unique_users: set[int] = set()
         sender_cache: dict[int, MemberRecord | None] = {}
+        cap = settings.max_active_per_source
+        known_active = self.db.active_member_count(chat.id) if cap > 0 else 0
+        if cap > 0 and known_active >= cap:
+            log.info("source cap %s already reached for chat=%s", cap, chat.id)
+            return {
+                "chat_id": chat.id,
+                "title": chat.title,
+                "scanned": 0,
+                "new_events": 0,
+                "unique_users": known_active,
+                "cursor": cursor,
+            }
 
         log.info(
             "collecting chat=%s (%s) account=%s cursor=%s lookback=%sd limit=%s",
@@ -66,6 +81,8 @@ class Collector:
         )
 
         while scanned < limit:
+            if should_stop(self.db) or not await wait_while_paused(self.db):
+                break
             min_seen: int | None = None
             batch_count = 0
             try:
@@ -74,6 +91,8 @@ class Collector:
                     min_id=cursor,
                     limit=limit - scanned,
                 ):
+                    if should_stop(self.db) or is_paused(self.db):
+                        break
                     if msg.date is not None and msg.date < cutoff:
                         break
                     scanned += 1
@@ -121,10 +140,7 @@ class Collector:
                     if batch_count % 500 == 0 and min_seen is not None:
                         self.db.update_scan_cursor(chat.id, min_seen)
 
-                    if (
-                        settings.max_active_per_source > 0
-                        and len(unique_users) >= settings.max_active_per_source
-                    ):
+                    if cap > 0 and known_active + len(unique_users) >= cap:
                         break
 
                 if min_seen is not None:
@@ -133,8 +149,12 @@ class Collector:
 
             except (errors.FloodWaitError, errors.SlowModeWaitError) as exc:
                 wait = int(exc.seconds)
+                self.pool.mark_flood(account.id, wait)
                 if min_seen is not None:
                     self.db.update_scan_cursor(chat.id, min_seen)
+                    # Advance the local retry cursor too, otherwise the retry
+                    # restarts from the original min_id and re-scans old messages.
+                    cursor = min_seen
                 if wait > settings.flood_wait_max_sleep:
                     raise RuntimeError(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
                 log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
@@ -163,6 +183,8 @@ class Collector:
             return []
         results: list[dict[str, Any]] = []
         for chat in sources:
+            if should_stop(self.db) or not await wait_while_paused(self.db):
+                break
             acc = self.pool.pick("join")
             if not acc:
                 raise RuntimeError("No connected account available for collection")

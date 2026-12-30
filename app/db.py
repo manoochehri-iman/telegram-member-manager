@@ -264,10 +264,18 @@ class Database:
             ).fetchone()
             if not row:
                 return
-            hour_start = parse_dt(row["hour_window_start"])
-            day_start = parse_dt(row["day_window_start"])
-            hour_count = row["adds_last_hour"] if hour_start and now - hour_start < timedelta(hours=1) else 0
-            day_count = row["adds_today"] if day_start and now.date() == day_start.date() else 0
+            try:
+                hour_start = parse_dt(row["hour_window_start"]) if row["hour_window_start"] else None
+            except ValueError:
+                hour_start = None
+            try:
+                day_start = parse_dt(row["day_window_start"]) if row["day_window_start"] else None
+            except ValueError:
+                day_start = None
+            hour_active = bool(hour_start) and now - hour_start < timedelta(hours=1)
+            day_active = bool(day_start) and now.date() == day_start.date()
+            hour_count = row["adds_last_hour"] if hour_active else 0
+            day_count = row["adds_today"] if day_active else 0
             if is_add:
                 hour_count += 1
                 day_count += 1
@@ -280,8 +288,8 @@ class Database:
                     iso(now),
                     hour_count,
                     day_count,
-                    iso(hour_start or now),
-                    iso(day_start or now),
+                    iso(hour_start if hour_active else now),
+                    iso(day_start if day_active else now),
                     account_id,
                 ),
             )
@@ -449,6 +457,17 @@ class Database:
                 "UPDATE members SET excluded=1, exclude_reason=? WHERE user_id=?", (reason, user_id)
             )
 
+    def active_member_count(self, chat_db_id: int) -> int:
+        """Number of distinct, non-excluded real users seen in one source chat."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT e.user_id) AS n FROM member_events e "
+                "JOIN members m ON m.user_id=e.user_id "
+                "WHERE e.chat_id=? AND m.is_bot=0 AND m.excluded=0",
+                (chat_db_id,),
+            ).fetchone()
+            return int(row["n"] or 0)
+
     def member_stats(self) -> dict[str, int]:
         with self.connect() as conn:
             row = conn.execute(
@@ -491,7 +510,7 @@ class Database:
             row = conn.execute(
                 "SELECT j.* FROM jobs j WHERE j.kind='migrate' "
                 "AND j.status IN ('queued','running','paused','partial','stopped') "
-                "AND EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=j.id AND i.status IN ('pending','failed')) "
+                "AND EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=j.id AND i.status='pending') "
                 "ORDER BY j.id DESC LIMIT 1"
             ).fetchone()
             return dict(row) if row else None
