@@ -88,7 +88,9 @@ class Collector:
             try:
                 async for msg in client.iter_messages(
                     entity,
-                    min_id=cursor,
+                    # Messages arrive newest -> oldest; cursor stores the oldest
+                    # processed ID, so the next scan must only request older ones.
+                    max_id=cursor or None,
                     limit=limit - scanned,
                 ):
                     if should_stop(self.db) or is_paused(self.db):

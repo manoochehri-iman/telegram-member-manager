@@ -29,7 +29,7 @@ class _Client:
     async def get_entity(self, entity_id):
         return SimpleNamespace(id=entity_id, title="Fake Chat", username="fakechat")
 
-    def iter_messages(self, entity, min_id=None, limit=None):
+    def iter_messages(self, entity, max_id=None, limit=None):
         self.iterated += 1
 
         async def gen():
