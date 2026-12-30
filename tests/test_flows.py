@@ -45,10 +45,10 @@ class FakeClient:
         self.added.append(request.user_id)
         return SimpleNamespace()
 
-    def iter_messages(self, entity, min_id=None, limit=None):
+    def iter_messages(self, entity, max_id=None, limit=None):
         async def gen():
             for m in self.messages:
-                if min_id is not None and m.id <= min_id:
+                if max_id is not None and m.id >= max_id:
                     continue
                 if limit is not None and limit <= 0:
                     break
@@ -115,16 +115,17 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary1["cursor"], 101)  # oldest scanned within lookback
         self.assertEqual(self.db.member_stats()["total"], 1)
 
-        # Second scan with a new message; previous events must not be duplicated.
-        client.messages = [self._msg(5, 106, recent), self._msg(1, 105, recent)]
+        # Second scan continues through older history; previously seen messages
+        # are excluded by the persisted cursor and never processed twice.
+        client.messages = [self._msg(5, 100, recent), self._msg(1, 99, recent)]
         summary2 = await collector.collect_chat(self.db.get_chat(-100123), self.acc, lookback_days=30)
-        self.assertEqual(summary2["new_events"], 1)
-        self.assertEqual(summary2["cursor"], 105)
-        self.assertEqual(self.db.member_stats()["events"], 3)
+        self.assertEqual(summary2["new_events"], 2)
+        self.assertEqual(summary2["cursor"], 99)
+        self.assertEqual(self.db.member_stats()["events"], 4)
 
         summary3 = await collector.collect_chat(self.db.get_chat(-100123), self.acc, lookback_days=30)
         self.assertEqual(summary3["new_events"], 0)
-        self.assertEqual(summary3["cursor"], 106)
+        self.assertEqual(summary3["cursor"], 99)
 
     async def test_migrator_dry_run_then_real(self):
         for uid in (10, 11, 12):
