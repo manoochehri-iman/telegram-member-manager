@@ -76,6 +76,39 @@ class CliInterruptTests(unittest.IsolatedAsyncioTestCase):
                     await run_async(args)
         close.assert_awaited_once()
 
+    async def test_parser_exposes_job_control_commands(self):
+        parser = build_parser()
+        for cmd in ("pause", "resume", "stop"):
+            args = parser.parse_args([cmd])
+            self.assertEqual(args.cmd, cmd)
+            self.assertIn(cmd, parser.format_help())
+
+    async def test_wait_exit_code_reflects_job_status(self):
+        parser = build_parser()
+        for final_status, expected_code in (("completed", 0), ("failed", 1), ("stopped", 1)):
+            close = AsyncMock()
+            fake_db = SimpleNamespace(
+                get_job=lambda job_id, status=final_status: {"id": job_id, "status": status},
+            )
+            fake_orch = SimpleNamespace(
+                is_running=False,
+                start=lambda *a, **k: 7,
+                active_task=None,
+                stop=lambda: None,
+            )
+            fake_rt = SimpleNamespace(
+                db=fake_db, pool=SimpleNamespace(close=close), orch=fake_orch,
+                start=AsyncMock(), stop=close,
+            )
+            with (
+                patch("app.cli.Runtime", return_value=fake_rt),
+                patch("app.cli.setup_logging"),
+                redirect_stdout(io.StringIO()),
+            ):
+                code = await run_async(parser.parse_args(["collect", "--wait"]))
+            self.assertEqual(code, expected_code, final_status)
+            close.assert_awaited_once()
+
     async def test_run_async_stop_command_closes_clients(self):
         parser = build_parser()
         args = parser.parse_args(["stop"])
