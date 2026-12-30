@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Callable
 
-from app.account_manager import AccountPool
+from app.account_manager import AccountPool, FloodStop
 from app.collector import Collector
 from app.config import settings
 from app.control import should_stop, wait_while_paused
@@ -271,10 +271,11 @@ class Orchestrator:
             return 0
         self._join_errors = []
         count = 0
+        flood_stop = False
 
         # First resolve links that could not be joined during DRY-RUN setup.
         for pending in self.db.list_pending_chats():
-            if not await self._stage_allowed():
+            if flood_stop or not await self._stage_allowed():
                 break
             try:
                 entity, _ = await self.joiner.join(pending["link"], pending["kind"])
@@ -288,6 +289,12 @@ class Orchestrator:
                             conn.execute("UPDATE chats SET kind='target' WHERE entity_id=?", (entity.id,))
                     self.db.remove_pending_chat(pending["link"])
                     count += 1
+            except FloodStop as exc:
+                reason = redact(str(exc))[:160]
+                self._join_errors.append(reason)
+                log.warning("pending join %s stopped: %s", redact(pending["link"]), reason)
+                flood_stop = True
+                break
             except Exception as exc:
                 reason = safe_error(exc)
                 self._join_errors.append(reason)
@@ -295,7 +302,7 @@ class Orchestrator:
 
         sources = self.db.list_chats("source")
         for chat in sources:
-            if not await self._stage_allowed():
+            if flood_stop or not await self._stage_allowed():
                 break
             link = link_for_chat(chat.username, chat.invite_hash)
             if not link:
@@ -311,6 +318,12 @@ class Orchestrator:
                 else:
                     await self.joiner.join(link, ChatKind.SOURCE)
                     count += 1
+            except FloodStop as exc:
+                reason = redact(str(exc))[:160]
+                self._join_errors.append(reason)
+                log.warning("join source=%s stopped: %s", chat.entity_id, reason)
+                flood_stop = True
+                break
             except Exception as exc:
                 reason = safe_error(exc)
                 self._join_errors.append(reason)
