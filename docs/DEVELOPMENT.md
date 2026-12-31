@@ -22,7 +22,14 @@ Developer smoke test: `MemberManager.exe --check --target <temp-dir>` extracts t
 
 ### Single-file self-contained build
 
-`python tools/build_standalone.py` builds `dist/standalone/MemberManager.exe` (≈20.5 MB on Windows): a one-file PyInstaller bundle containing Python, all runtime dependencies, application modules and locale catalogs. Double-clicking it shows the language picker and guided setup wizard on first use, then starts the control bot. Local state (`.env`, `sessions/`, `data/`, `logs/`) is stored next to the executable. Command-line arguments are forwarded to the normal CLI (`MemberManager.exe login <phone>`, `MemberManager.exe mode`, `MemberManager.exe --help`), and `MemberManager.exe --selftest` verifies bundled imports and all 29 catalogs without network access.
+`python tools/build_standalone.py` builds `dist/standalone/MemberManager.exe` (~20.5 MB on Windows): a one-file PyInstaller bundle containing Python, all runtime dependencies, application modules, locale catalogs and `THIRD_PARTY_NOTICES.txt`. Double-clicking it shows the language picker and guided setup wizard on first use, then starts the control bot. Local state (`.env`, `sessions/`, `data/`, `logs/`) is stored next to the executable. Command-line arguments are forwarded to the normal CLI (`MemberManager.exe login <phone>`, `MemberManager.exe mode`, `MemberManager.exe --help`), `MemberManager.exe --selftest` verifies bundled imports and all 29 catalogs without network access, and `MemberManager.exe --licenses` prints the bundled third-party license notices.
+
+Dependencies are installed from the hash-pinned `requirements.lock` (`--require-hashes`). Regenerate it and the notices after changing `requirements.txt`:
+
+```bash
+uv pip compile requirements.txt --generate-hashes --python-version 3.12 --no-header -o requirements.lock
+python tools/generate_notices.py
+```
 
 No source files are extracted next to the executable, and the build refuses sources containing secrets or the author's repository/name. The executable still contains Python bytecode inside the PyInstaller archive (not plain source), so treat it as obfuscation, not DRM. Sign it with `python tools/sign_exe.py --exe dist\standalone\MemberManager.exe --pfx ...` (or `--self-signed` for local testing).
 

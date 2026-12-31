@@ -65,6 +65,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.acc = self.db.add_account("+989121234567", "test_session")
         self.db.set_account_status(self.acc.id, "active")
         self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
         self.db.upsert_chat(-100999, title="Target", username="tgt", kind="target")
         self.chat = self.db.get_chat(-100123)
         self.patches = [
@@ -94,7 +95,12 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             get_sender=get_sender,
         )
 
+    def _consent(self, *uids: int) -> None:
+        for uid in uids:
+            self.db.record_consent(uid, "unit-test fixture")
+
     async def test_collector_filters_and_incremental_cursor(self):
+        self._consent(1, 5)
         recent = datetime.now(timezone.utc)
         old = recent - timedelta(days=60)
         client = FakeClient(messages=[
@@ -129,6 +135,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_migrator_dry_run_then_real(self):
         for uid in (10, 11, 12):
+            self._consent(uid)
             self.db.record_event(uid, self.chat.id, uid, datetime.now(timezone.utc), self.acc.id,
                                  MemberRecord(user_id=uid, first_name="U"))
         client = FakeClient()
@@ -151,6 +158,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(client.added), 3)
 
     async def test_migrator_error_handling(self):
+        self._consent(20, 21)
         self.db.record_event(20, self.chat.id, 1, datetime.now(timezone.utc), self.acc.id,
                              MemberRecord(user_id=20, first_name="U"))
         mig = Migrator(self.db, self.pool, self.limiter)
@@ -191,6 +199,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_migrator_resolves_input_user_for_channel_targets(self):
         from telethon.tl.types import Channel, ChatPhotoEmpty, InputUser
 
+        self._consent(31)
         self.db.record_event(31, self.chat.id, 11, datetime.now(timezone.utc), self.acc.id,
                              MemberRecord(user_id=31, first_name="U"))
         channel = Channel(
@@ -225,6 +234,7 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.last_request.users[0].access_hash, 4242)
 
     async def test_migrator_uses_integer_chat_id_and_stops_failed_items(self):
+        self._consent(30)
         self.db.record_event(30, self.chat.id, 10, datetime.now(timezone.utc), self.acc.id,
                              MemberRecord(user_id=30, first_name="U"))
         client = FakeClient()

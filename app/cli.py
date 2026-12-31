@@ -24,8 +24,9 @@ def build_parser() -> argparse.ArgumentParser:
     login.add_argument("--session-string", help="Optional Telethon StringSession to import")
 
     sub.add_parser("list-accounts", help="Show connected accounts")
-    exp = sub.add_parser("export-session", help="Export StringSession for deployment")
+    exp = sub.add_parser("export-session", help="Export StringSession to an owner-only file")
     exp.add_argument("phone")
+    exp.add_argument("--out", required=True, help="Destination file (owner-only permissions)")
 
     src = sub.add_parser("add-source", help="Register & join a source group")
     src.add_argument("link")
@@ -53,6 +54,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     mode = sub.add_parser("mode", help="Show or switch LIVE / DRY-RUN")
     mode.add_argument("state", nargs="?", choices=["on", "off", "status"], default="status")
+    mode.add_argument(
+        "--confirm",
+        action="store_true",
+        help="Required explicit confirmation before enabling LIVE mode",
+    )
+
+    auth = sub.add_parser("authorize-source", help="Authorize collection from a registered source")
+    auth.add_argument("link")
+    auth.add_argument("--basis", required=True, help="Evidence/permission basis for collection")
+    unauth = sub.add_parser("revoke-source", help="Revoke collection authorization from a source")
+    unauth.add_argument("link")
+
+    consent = sub.add_parser("record-consent", help="Record explicit member consent evidence")
+    consent.add_argument("user_id", type=int)
+    consent.add_argument("--evidence", required=True, help="How/when the member opted in")
+    revoke = sub.add_parser("revoke-consent", help="Revoke a member's consent")
+    revoke.add_argument("user_id", type=int)
+    sub.add_parser("list-consents", help="List active consent records")
 
     sub.add_parser("status", help="Show current state")
     sub.add_parser("check", help="Validate config & connectivity")
@@ -137,10 +156,7 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         if not any(result.values()):
             print(f"No stored data for user_id={args.user_id}")
             return 0
-        summary = (
-            f"members={result['members']} events={result['events']} "
-            f"job_items={result['job_items']}"
-        )
+        summary = " ".join(f"{k}={v}" for k, v in result.items())
         if not args.yes:
             print(
                 f"Would permanently delete user_id={args.user_id}: {summary}; "
@@ -156,10 +172,7 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
             print("[ERROR] provide --older-than DAYS (or set MEMBER_RETENTION_DAYS > 0)")
             return 1
         result = rt.db.purge_expired_members(days, dry_run=not args.yes)
-        summary = (
-            f"members={result['members']} events={result['events']} "
-            f"job_items={result['job_items']}"
-        )
+        summary = " ".join(f"{k}={v}" for k, v in result.items())
         if not args.yes:
             print(
                 f"Would permanently delete members older than {days} days: {summary}; "
@@ -167,6 +180,48 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
             )
             return 0
         print(f"Purged members older than {days} days: {summary}")
+        return 0
+
+    if args.cmd == "authorize-source":
+        try:
+            print(rt.orch.authorize_source(args.link, args.basis))
+        except (ValueError, RuntimeError) as exc:
+            print(f"[ERROR] {redact(str(exc))[:160]}")
+            return 1
+        return 0
+
+    if args.cmd == "revoke-source":
+        try:
+            print(rt.orch.revoke_source_authorization(args.link))
+        except (ValueError, RuntimeError) as exc:
+            print(f"[ERROR] {redact(str(exc))[:160]}")
+            return 1
+        return 0
+
+    if args.cmd == "record-consent":
+        try:
+            rt.db.record_consent(args.user_id, args.evidence)
+        except ValueError as exc:
+            print(f"[ERROR] {exc}")
+            return 1
+        print(f"Consent recorded for user_id={args.user_id}")
+        return 0
+
+    if args.cmd == "revoke-consent":
+        if args.user_id <= 0:
+            print("[ERROR] user_id must be a positive integer")
+            return 1
+        changed = rt.db.revoke_consent(args.user_id)
+        print("Consent revoked" if changed else "No active consent found")
+        return 0
+
+    if args.cmd == "list-consents":
+        rows = rt.db.list_consents()
+        if not rows:
+            print("No active consent records")
+            return 0
+        for row in rows:
+            print(f"user_id={row['user_id']} granted_at={row['granted_at']} evidence={redact(str(row['evidence']))[:120]}")
         return 0
 
     if args.cmd == "bot":
@@ -191,6 +246,12 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         from app.safety import set_live_mode
 
         if args.state == "on":
+            if not getattr(args, "confirm", False):
+                print(
+                    "Refusing to enable LIVE mode without explicit confirmation. "
+                    "Re-run: python -m app.cli mode on --confirm"
+                )
+                return 1
             set_live_mode(True)
         elif args.state == "off":
             set_live_mode(False)
@@ -198,7 +259,8 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         return 0
 
     if args.cmd not in (
-        "reset-db", "backup", "purge-member", "purge-members", "bot", "mode", "pause", "resume", "stop"
+        "reset-db", "backup", "purge-member", "purge-members", "bot", "mode", "pause", "resume", "stop",
+        "authorize-source", "revoke-source", "record-consent", "revoke-consent", "list-consents",
     ) and (
         args.cmd != "check" or settings.api_credentials_ok
     ):
@@ -211,8 +273,7 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
     if args.cmd == "login":
         try:
             acc = await rt.pool.login(args.phone, args.session_string)
-            me = await rt.pool.client(acc.id).get_me()
-            print(f"✅ Logged in: account=#{acc.id} {me.phone or acc.phone} ({me.first_name})")
+            print(f"Logged in: account=#{acc.id}")
             return 0
         except Exception as exc:
             print(f"[ERROR] login failed: {safe_error(exc)}")
@@ -221,11 +282,14 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
     if args.cmd == "list-accounts":
         for a in rt.db.list_accounts():
             online = "online" if rt.pool.client(a.id) else "offline"
-            print(f"#{a.id} {a.phone} | {a.status} | {online} | hour={a.adds_last_hour} day={a.adds_today} | flood={a.flood_until}")
+            print(
+                f"#{a.id} {redact(str(a.phone))} | {a.status} | {online} | "
+                f"hour={a.adds_last_hour} day={a.adds_today} | flood={a.flood_until}"
+            )
         return 0
 
     if args.cmd == "export-session":
-        acc = rt.db.get_account_by_phone(args.phone)
+        acc = rt.db.get_account_by_phone(args.phone) if args.phone else None
         if not acc:
             print("Account not found")
             return 1
@@ -233,15 +297,30 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
         if not val:
             print("Session not available (account not connected)")
             return 1
-        print(val)
+        from pathlib import Path
+
+        from app.permissions import restrict_private_file
+
+        out_path = Path(args.out).expanduser()
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(val)
+            restrict_private_file(out_path)
+        except OSError as exc:
+            out_path.unlink(missing_ok=True)
+            print(f"[ERROR] could not write session file: {safe_error(exc)}")
+            return 1
+        print(f"Session exported to owner-only file: {out_path}")
         return 0
 
     if args.cmd == "add-source":
-        print(await rt.orch.add_source(args.link, join_now=not args.no_join))
+        print(redact(await rt.orch.add_source(args.link, join_now=not args.no_join)))
         return 0
 
     if args.cmd == "set-target":
-        print(await rt.orch.set_target(args.link))
+        print(redact(await rt.orch.set_target(args.link)))
         return 0
 
     if args.cmd in ("collect", "migrate", "run"):
@@ -287,12 +366,12 @@ async def _run_command(args: argparse.Namespace, rt: Runtime) -> int:
     if args.cmd == "check":
         print("API_ID/API_HASH:", "OK" if settings.api_credentials_ok else "MISSING OR PLACEHOLDER (https://my.telegram.org/apps -> Development Tools)")
         print("BOT_TOKEN:", "OK" if settings.bot_token_ok else "MISSING OR PLACEHOLDER")
-        print("ADMIN_IDS:", settings.admin_ids or "MISSING")
+        print("ADMIN_IDS:", f"configured ({len(settings.admin_ids)})" if settings.admin_ids else "MISSING")
         print("mode:", "LIVE" if settings.enable_real_actions else "DRY-RUN")
         print("accounts:", len(rt.db.list_accounts()), "online:",
               sum(1 for c in rt.pool.clients.values() if c.is_connected()))
         target = rt.db.get_target_chat()
-        print("target:", target.title if target else "NOT SET")
+        print("target:", redact(target.title or str(target.entity_id)) if target else "NOT SET")
         if target:
             for a in rt.db.list_accounts():
                 client = rt.pool.client(a.id)

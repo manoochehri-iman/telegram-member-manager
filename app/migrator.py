@@ -63,11 +63,14 @@ class Migrator:
                 return job_id
 
         threshold = settings.min_messages if min_messages is None else min_messages
-        members = self.db.list_members(min_messages=threshold)
+        members = self.db.list_members(min_messages=threshold, require_consent=True)
         if limit is not None and limit > 0:
             members = members[:limit]
         if not members:
-            raise RuntimeError("No active members collected yet. Run /collect first.")
+            raise RuntimeError(
+                "No consenting active members available. Collection requires explicit "
+                "consent records; use the consent CLI commands first."
+            )
 
         job_id = self.db.create_job(
             "migrate",
@@ -108,8 +111,19 @@ class Migrator:
             raise RuntimeError("Job has no target group")
 
         if not settings.enable_real_actions:
-            total = self.db.job_counts(job_id)["total"]
             with self.db.connect() as conn:
+                conn.execute(
+                    "UPDATE job_items SET status='skipped', last_error='no_consent' "
+                    "WHERE job_id=? AND status IN ('pending','failed','running') AND "
+                    "(user_id IS NULL OR user_id NOT IN "
+                    "(SELECT user_id FROM consents WHERE revoked_at IS NULL))",
+                    (job_id,),
+                )
+                total = int(conn.execute(
+                    "SELECT COUNT(*) FROM job_items WHERE job_id=? "
+                    "AND last_error IS NOT 'no_consent'",
+                    (job_id,),
+                ).fetchone()[0])
                 conn.execute(
                     "UPDATE job_items SET status='skipped', last_error='dry_run' "
                     "WHERE job_id=? AND status IN ('pending','failed','running')",
@@ -186,6 +200,10 @@ class Migrator:
 
             item_id = item["id"]
             user_id = int(item["user_id"])
+            if not self.db.has_active_consent(user_id):
+                self.db.finish_job_item(item_id, ItemStatus.SKIPPED, "no_consent")
+                log.info("item=%s skipped: no active consent", item_id)
+                continue
             self.db.claim_job_item(item_id, acc.id)
             last_account = acc.id
             await self.limiter.acquire(acc.id, "add")

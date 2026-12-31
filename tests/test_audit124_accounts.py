@@ -280,6 +280,7 @@ class AccountLifecycleAuditTests(unittest.IsolatedAsyncioTestCase):
         acc = self.db.add_account("+989121234567", "mig_auth_session")
         self.db.upsert_chat(-100777, title="Target", username="tgt", kind="target")
         source = self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.record_consent(42, "unit-test fixture")
         self.db.record_event(42, source.id, 1, utcnow(), acc.id, MemberRecord(user_id=42, first_name="U"))
 
         class RevokedClient(_Client):

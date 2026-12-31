@@ -29,6 +29,8 @@ def _seed(db: Database) -> None:
     recent = utcnow() - timedelta(days=5)
     old_member = MemberRecord(user_id=101, first_name="Old", username="old")
     new_member = MemberRecord(user_id=202, first_name="New", username="new")
+    db.record_consent(101, "unit-test fixture", granted_at=old)
+    db.record_consent(202, "unit-test fixture", granted_at=recent)
     db.record_event(101, source.id, 1, old, None, old_member)
     db.record_event(101, source.id, 2, old, None, old_member)
     db.record_event(202, source.id, 1, recent, None, new_member)
@@ -53,11 +55,17 @@ class RetentionTests(unittest.TestCase):
     def test_purge_expired_members_removes_profiles_events_and_job_items(self) -> None:
         _seed(self.db)
         preview = self.db.purge_expired_members(90, dry_run=True)
-        self.assertEqual(preview, {"members": 1, "events": 2, "job_items": 1})
+        self.assertEqual(preview, {
+            "members": 1, "events": 2, "job_items": 1, "consents": 1,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        })
         self.assertEqual(self.db.member_stats()["total"], 2)
 
         removed = self.db.purge_expired_members(90)
-        self.assertEqual(removed, {"members": 1, "events": 2, "job_items": 1})
+        self.assertEqual(removed, {
+            "members": 1, "events": 2, "job_items": 1, "consents": 1,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        })
         with self.db.connect() as conn:
             member_ids = [r[0] for r in conn.execute("SELECT user_id FROM members ORDER BY user_id")]
             event_users = [r[0] for r in conn.execute("SELECT DISTINCT user_id FROM member_events")]
@@ -72,11 +80,17 @@ class RetentionTests(unittest.TestCase):
     def test_purge_member_removes_all_related_records(self) -> None:
         _seed(self.db)
         preview = self.db.purge_member(202, dry_run=True)
-        self.assertEqual(preview, {"members": 1, "events": 1, "job_items": 1})
+        self.assertEqual(preview, {
+            "members": 1, "events": 1, "job_items": 1, "consents": 1,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        })
         self.assertEqual(self.db.member_stats()["total"], 2)
 
         removed = self.db.purge_member(202)
-        self.assertEqual(removed, {"members": 1, "events": 1, "job_items": 1})
+        self.assertEqual(removed, {
+            "members": 1, "events": 1, "job_items": 1, "consents": 1,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        })
         with self.db.connect() as conn:
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM member_events WHERE user_id=202").fetchone()[0], 0
@@ -90,11 +104,15 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM member_events WHERE user_id=101").fetchone()[0], 2
             )
-        self.assertEqual(self.db.purge_member(999), {"members": 0, "events": 0, "job_items": 0})
+        self.assertEqual(self.db.purge_member(999), {
+            "members": 0, "events": 0, "job_items": 0, "consents": 0,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        })
 
     def test_freshly_collected_old_activity_is_not_purged_immediately(self) -> None:
         source = self.db.upsert_chat(-100123, title="Source", kind="source")
         old = utcnow() - timedelta(days=200)
+        self.db.record_consent(303, "unit-test fixture", granted_at=old)
         self.db.record_event(
             303, source.id, 1, old, None,
             MemberRecord(user_id=303, first_name="Historic"),
@@ -102,7 +120,9 @@ class RetentionTests(unittest.TestCase):
         # collected_at is "now", so retention must keep the freshly stored record
         # even though the source message itself is older than 90 days.
         self.assertEqual(
-            self.db.purge_expired_members(90), {"members": 0, "events": 0, "job_items": 0}
+            self.db.purge_expired_members(90),
+            {"members": 0, "events": 0, "job_items": 0, "consents": 0,
+             "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0},
         )
         self.assertEqual(self.db.member_stats()["total"], 1)
 

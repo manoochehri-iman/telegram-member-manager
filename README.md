@@ -1,22 +1,22 @@
 # Telegram Member Manager
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Tests: unittest](https://img.shields.io/badge/tests-unittest-brightgreen.svg)](tests/)
 
 A self-hosted Telegram member manager: connect one or more user accounts (Telethon/MTProto), collect active members from source-group message history, and migrate them into a target group you administer under strict rate limits. Control it from a private aiogram 3 bot or the CLI.
 
-> **Use only with groups and members you are permitted to manage.** Adding people without consent may breach Telegram's Terms of Service and lead to account restrictions. The application ships in **DRY-RUN** mode (`ENABLE_REAL_ACTIONS=false`) and never joins or adds anyone until you explicitly enable live actions.
+> **Use only with groups and members you are permitted to manage.** Collection requires an explicitly authorized source chat, and only members with an active, recorded consent are stored and invited. The application ships in **DRY-RUN** mode (`ENABLE_REAL_ACTIONS=false`) and never joins or adds anyone until you explicitly enable live actions. When Telegram returns a flood/peer limit, the running stage stops; no retry loop or account rotation is used to bypass it.
 
 ## Highlights
 
 - **Multi-account Telethon pool** with per-session OS locks (Windows named mutex / POSIX `flock`).
 - **Incremental collection** from source-group message history with a persisted per-chat cursor (no `iter_participants`).
 - **Resumable migration** into your own target group, with pause/resume/stop that survive restarts.
-- **Anti-flood controls:** global and per-account delays with jitter, hourly/daily quotas, `FloodWait` handling, and `PeerFlood` cooldowns with handoff between accounts.
+- **Anti-flood controls:** global and per-account delays with jitter, hourly/daily quotas, and an immediate stop of the running stage on `FloodWait`, `SlowModeWait` or `PeerFlood` - no retry or account rotation to continue a restricted operation.
 - **Admin-only control bot + full CLI:** guided setup wizard, live job status, `/start` help in 29 languages.
-- **Safe by default:** DRY-RUN default, `OWNED_TARGET_ONLY=true`, confirmation before `/mode on`, masked secrets.
-- **Privacy-first:** redacted logs, owner-only file permissions, data minimization, automatic retention purge, and hard-delete commands.
+- **Safe by default:** DRY-RUN default, `OWNED_TARGET_ONLY=true`, confirmation before `/mode on` (the CLI also requires `--confirm`), masked secrets.
+- **Privacy-first:** explicit source authorization and per-member consent registry, redacted logs, owner-only file permissions that fail closed, confined and integrity-checked backups, automatic retention purge (members, consents, logs, jobs, pending links, managed backups), and hard-delete commands.
 
 ## Quick start
 
@@ -24,7 +24,7 @@ A self-hosted Telegram member manager: connect one or more user accounts (Teleth
 
 1. Download the repository (**Code → Download ZIP**) or `git clone` it.
 2. Double-click **`install.bat`** and pick a language (`1–29` or a code).
-3. The installer fetches the official Astral `uv` 0.14.0 binary (pinned, SHA-256 verified), installs a private Python 3.12, creates `.venv`, installs dependencies, writes `.env`, and starts the guided wizard.
+3. The installer fetches the official Astral `uv` 0.14.0 binary (pinned, SHA-256 verified), installs a private Python 3.12, creates `.venv`, installs the hash-pinned dependencies from `requirements.lock` (`--require-hashes`), writes `.env`, and starts the guided wizard.
 
 No system Python, PATH edits, or administrator rights are needed.
 
@@ -34,9 +34,9 @@ No system Python, PATH edits, or administrator rights are needed.
 ./install.sh          # prompts for a language
 ```
 
-### Windows standalone `.exe`
+### Windows standalone `.exe` (single file)
 
-Copy `dist/MemberManager.exe` (≈8 MB) to any folder and double-click it: it extracts the public application files into `MemberManager\` next to the `.exe` (never touching your `.env`, sessions, or database) and runs `install.bat` on first launch. Later launches start the bot directly. No credentials, `.env`, sessions, or chat data are embedded. See [Standalone exe and code signing](docs/DEVELOPMENT.md#standalone-exe-and-code-signing) for building and signing.
+Copy `dist/standalone/MemberManager.exe` (~20.5 MB) to an empty folder and double-click it. It is fully self-contained (Python, dependencies, app, 29 locale catalogs and third-party notices): it shows a language picker, runs the guided wizard on first use, then starts the control bot. No installer and no system Python are needed, and no source files are extracted next to the executable. Local state (`.env`, `sessions/`, `data/`, `logs/`) is stored next to the executable. `MemberManager.exe --selftest` checks the bundle, `MemberManager.exe --licenses` prints the third-party license notices, and other CLI arguments are forwarded (`MemberManager.exe --help`). No credentials, `.env`, sessions, or chat data are embedded. The build is self-signed for local testing only, so Windows SmartScreen may warn until it is signed with a CA-issued code-signing certificate. See [Standalone exe and code signing](docs/DEVELOPMENT.md#standalone-exe-and-code-signing).
 
 ### Finish in Telegram
 
@@ -65,11 +65,13 @@ Send `/start` and `/setup` to your bot in Telegram. To re-run the wizard later:
 | `ADMIN_IDS` (your numeric user ID) | [@userinfobot](https://t.me/userinfobot) |
 | Connected user account(s) | Your own Telegram account(s), already in private source groups or able to join via invite link |
 
-Manual setup requires Python 3.11+; `install.bat` provides its own Python 3.12 on Windows.
+Manual setup requires Python 3.12+; `install.bat` provides its own Python 3.12 on Windows.
 
 ## How it works
 
-Pipeline: **join sources → collect active members → migrate to target**. Stages can run separately (`collect`, `migrate`) or together (`run`). Collection scans message history incrementally using a persisted per-chat cursor. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the pipeline and module diagrams.
+Pipeline: **join sources → authorize source + record consent → collect active members → migrate to target**. Stages can run separately (`collect`, `migrate`) or together (`run`). Collection scans message history incrementally using a persisted per-chat cursor.
+
+Before any collection you must authorize the source chat (`authorize-source <ref> --basis "<permission evidence>"`) and record each member's explicit consent (`record-consent <user_id> --evidence "<opt-in evidence>"`). Without an authorized source and active consent records, collection and migration refuse to start; members without consent are skipped, and consent is re-checked immediately before each invite. See [docs/USAGE.md](docs/USAGE.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Code signing (optional)
 
@@ -91,4 +93,4 @@ Never share `BOT_TOKEN`, `API_HASH`, login codes, 2FA passwords, or `.session` f
 
 ## License
 
-[MIT](LICENSE)
+The project is released under the [MIT License](LICENSE). Third-party components distributed with the program are listed, with their full license texts, in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) (also printable from the standalone executable with `--licenses`).

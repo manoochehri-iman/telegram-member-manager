@@ -55,6 +55,7 @@ def set_live_mode(enabled: bool, *, env_path: Path | None = None) -> bool:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             content = newline.join(out) + (newline if trailing_nl or not original else "")
             fh.write(content)
+        restrict_private_file(tmp)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):

@@ -97,18 +97,19 @@ call :MSG inst_deps
 ".venv\Scripts\python.exe" -m pip --version >nul 2>nul
 if errorlevel 1 (
     if exist "%UV_BIN%" (
-        "%UV_BIN%" pip install --python ".venv\Scripts\python.exe" -r requirements.txt
+        "%UV_BIN%" pip install --python ".venv\Scripts\python.exe" --require-hashes -r requirements.lock
     ) else (
         ".venv\Scripts\python.exe" -m ensurepip --upgrade >nul 2>nul
-        ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+        ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
     )
 ) else (
-    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -r requirements.txt
+    ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
 )
 if errorlevel 1 goto DEPS_FAIL
 
 if not exist ".env" (
     copy /Y ".env.example" ".env" >nul
+    icacls ".env" /inheritance:r /grant:r "%USERNAME%:(F)" >nul 2>nul
 )
 
 echo.

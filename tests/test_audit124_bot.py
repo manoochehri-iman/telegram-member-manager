@@ -97,6 +97,7 @@ class BotLongMessageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_double_click_on_setup_collect_runs_collection_once(self):
         self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
         started = asyncio.Event()
         release = asyncio.Event()
 

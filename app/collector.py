@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -40,6 +39,8 @@ class Collector:
         lookback_days: int | None = None,
         max_messages: int | None = None,
     ) -> dict[str, Any]:
+        if not chat.collection_authorized:
+            raise PermissionError("Source chat is not authorized for collection")
         client = self.pool.client(account.id)
         if not client:
             raise RuntimeError(f"Account {account.id} is not connected")
@@ -60,8 +61,22 @@ class Collector:
         cursor = chat.scan_cursor_id
         scanned = 0
         new_events = 0
+        skipped_no_consent = 0
         unique_users: set[int] = set()
         sender_cache: dict[int, MemberRecord | None] = {}
+        consented_ids = {int(r["user_id"]) for r in self.db.list_consents()}
+        if not consented_ids:
+            log.info("no active consent records; skipping collection for chat=%s", chat.id)
+            return {
+                "chat_id": chat.id,
+                "title": chat.title,
+                "scanned": 0,
+                "new_events": 0,
+                "skipped_no_consent": 0,
+                "unique_users": 0,
+                "cursor": cursor,
+                "blocked": "no_consent_records",
+            }
         cap = settings.max_active_per_source
         known_active = self.db.active_member_count(chat.id) if cap > 0 else 0
         if cap > 0 and known_active >= cap:
@@ -71,6 +86,7 @@ class Collector:
                 "title": chat.title,
                 "scanned": 0,
                 "new_events": 0,
+                "skipped_no_consent": 0,
                 "unique_users": known_active,
                 "cursor": cursor,
             }
@@ -109,6 +125,11 @@ class Collector:
                     uid = msg.sender_id
                     if uid in own_ids:
                         continue
+                    # Data minimization: never fetch or persist profiles for users
+                    # without an explicit, active consent record.
+                    if uid not in consented_ids:
+                        skipped_no_consent += 1
+                        continue
 
                     cached = sender_cache.get(uid, MISSING)
                     if cached is MISSING:
@@ -135,14 +156,20 @@ class Collector:
                         continue
 
                     unique_users.add(uid)
-                    if self.db.record_event(
-                        user_id=uid,
-                        chat_db_id=chat.id,
-                        message_id=msg.id,
-                        message_date=msg.date or utcnow(),
-                        account_id=account.id,
-                        member=member,
-                    ):
+                    try:
+                        recorded = self.db.record_event(
+                            user_id=uid,
+                            chat_db_id=chat.id,
+                            message_id=msg.id,
+                            message_date=msg.date or utcnow(),
+                            account_id=account.id,
+                            member=member,
+                        )
+                    except PermissionError:
+                        # Consent was revoked after the scan snapshot was taken.
+                        skipped_no_consent += 1
+                        continue
+                    if recorded:
                         new_events += 1
 
                     if batch_count % 500 == 0 and min_seen is not None:
@@ -166,13 +193,11 @@ class Collector:
                 self.pool.mark_flood(account.id, wait)
                 if min_seen is not None:
                     self.db.update_scan_cursor(chat.id, min_seen)
-                    # Advance the local retry cursor too, otherwise the retry
-                    # restarts from the original min_id and re-scans old messages.
-                    cursor = min_seen
-                if wait > settings.flood_wait_max_sleep:
-                    raise FloodStop(f"Long FloodWait ({wait}s) while scanning chat={chat.id}") from exc
-                log.info("scan flood wait %ss on account=%s, retrying", wait, account.id)
-                await asyncio.sleep(wait + 1)
+                # Any platform rate limit ends the stage: never retry or rotate
+                # accounts to continue a restricted operation.
+                raise FloodStop(
+                    f"FloodWait ({wait}s) while scanning chat={chat.id}; collection stopped"
+                ) from exc
 
         stored = self.db.get_chat(chat.entity_id)
         summary = {
@@ -180,6 +205,7 @@ class Collector:
             "title": chat.title,
             "scanned": scanned,
             "new_events": new_events,
+            "skipped_no_consent": skipped_no_consent,
             "unique_users": len(unique_users),
             "cursor": stored.scan_cursor_id if stored else cursor,
         }
@@ -199,6 +225,11 @@ class Collector:
         for chat in sources:
             if should_stop(self.db) or not await wait_while_paused(self.db):
                 break
+            if not chat.collection_authorized:
+                reason = "source_not_authorized"
+                log.warning("collection blocked for chat=%s: %s", chat.id, reason)
+                results.append({"chat_id": chat.id, "title": chat.title, "error": reason})
+                continue
             acc = self.pool.pick("join")
             if not acc:
                 raise RuntimeError("No connected account available for collection")

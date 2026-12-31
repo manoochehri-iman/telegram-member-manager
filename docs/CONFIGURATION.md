@@ -12,7 +12,7 @@ Copy `.env.example` to `.env` (or let the wizard create it). `.env` is the autho
 | `ADMIN_IDS` | *required* | Comma-separated numeric Telegram user IDs allowed to control the bot (get yours from [@userinfobot](https://t.me/userinfobot)) |
 | Connected user account(s) | — | Your own Telegram account(s), already in private source groups or able to join via invite link |
 
-Manual setup requires Python 3.11+; `install.bat` provides its own Python 3.12 on Windows. Telegram requires these credentials to be obtained by you; no installer can bypass them, and login codes are entered only in your local terminal.
+Manual setup requires Python 3.12+; `install.bat` provides its own Python 3.12 on Windows. Dependencies are installed from the hash-pinned `requirements.lock` (`--require-hashes`). Telegram requires these credentials to be obtained by you; no installer can bypass them, and login codes are entered only in your local terminal.
 
 ## Safety
 
@@ -51,17 +51,17 @@ Manual setup requires Python 3.11+; `install.bat` provides its own Python 3.12 o
 | `MAX_ADDS_PER_ACCOUNT_PER_HOUR` | `20` | Hourly per-account quota |
 | `MAX_ADDS_PER_ACCOUNT_PER_DAY` | `80` | Daily per-account quota |
 | `JITTER_SECONDS` | `3` | Random extra delay |
-| `PEER_FLOOD_COOLDOWN_SECONDS` | `1800` | Cooldown after a `PeerFlood` error before handoff |
-| `FLOOD_WAIT_MAX_SLEEP` | `600` | Longer `FloodWait`s pause the account and reschedule the job |
+| `PEER_FLOOD_COOLDOWN_SECONDS` | `1800` | Cooldown applied to an account after `PeerFlood`; the running stage stops (no handoff/rotation) |
+| `FLOOD_WAIT_MAX_SLEEP` | `600` | Retry delay for a pending migration item when a `FloodWait` exceeds this value (the job stops either way) |
 | `WORKER_CONCURRENCY` | `1` | Reserved; not read by the current pipeline (worker concurrency is fixed at one) |
 
 ## Data retention
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MEMBER_RETENTION_DAYS` | `90` | Purge member profiles, activity events and related job items whose last activity and initial collection are both older than N days (`0` = keep until manual purge) |
+| `MEMBER_RETENTION_DAYS` | `90` | Purge expired members (profiles, events, consents, related job items, activity-log entries and managed backups) plus old pending links and terminal jobs older than N days (`0` = keep until manual purge) |
 
-Automatic purge runs at bot startup and after each collection. `purge-member` and `purge-members` are described in [USAGE.md](USAGE.md#cli).
+Automatic purge runs at every application startup (bot, CLI or wizard) and after each collection. `purge-member` and `purge-members` are described in [USAGE.md](USAGE.md#cli).
 
 ## Runtime
 

@@ -35,6 +35,7 @@ class DatabaseTests(unittest.TestCase):
 
         member = MemberRecord(user_id=42, first_name="Ali", username="ali")
         dt = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.db.record_consent(42, "unit-test fixture")
         self.assertTrue(self.db.record_event(42, chat.id, 1, dt, 1, member))
         self.assertFalse(self.db.record_event(42, chat.id, 1, dt, 1, member))
         self.assertTrue(self.db.record_event(42, chat.id, 2, dt, 1, None))

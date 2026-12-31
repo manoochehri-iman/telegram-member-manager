@@ -32,6 +32,9 @@ class FloodStopTests(unittest.IsolatedAsyncioTestCase):
         self.acc = self.db.add_account("+989121234567", "flood_session")
         self.db.upsert_chat(-100123, title="Source A", username="source_a", kind="source")
         self.db.upsert_chat(-100124, title="Source B", username="source_b", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
+        self.db.authorize_collection(-100124, "unit-test fixture")
+        self.db.record_consent(42, "unit-test fixture")
 
     async def asyncTearDown(self) -> None:
         self.tmp.cleanup()
