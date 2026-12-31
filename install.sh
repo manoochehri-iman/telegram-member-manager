@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")"
 
 msg() {
@@ -36,12 +37,12 @@ if [ -z "$MM_CODE" ] || [ ! -f "app/locales/${MM_CODE}.json" ]; then
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "[!] Python 3.11+ is required: https://www.python.org/downloads/"
+    echo "[!] Python 3.12+ is required: https://www.python.org/downloads/"
     exit 1
 fi
 
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
-    echo "[!] Python 3.11+ is required: https://www.python.org/downloads/"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' || {
+    echo "[!] Python 3.12+ is required: https://www.python.org/downloads/"
     exit 1
 }
 
@@ -57,9 +58,10 @@ else
 fi
 
 msg inst_deps
-.venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+.venv/bin/python -m pip install --disable-pip-version-check --require-hashes -r requirements.lock
 
 [ -f .env ] || cp .env.example .env
+chmod 600 .env 2>/dev/null || true
 
 echo
 msg inst_wizard

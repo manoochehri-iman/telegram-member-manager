@@ -83,6 +83,23 @@ async def _run_desktop() -> int:
         await rt.stop()
 
 
+def show_licenses() -> int:
+    """Print the bundled third-party license notices (``--licenses``)."""
+    from pathlib import Path
+
+    bundle = getattr(sys, "_MEIPASS", None)
+    candidates = []
+    if bundle:
+        candidates.append(Path(bundle) / "THIRD_PARTY_NOTICES.txt")
+    candidates.append(Path(__file__).resolve().parent.parent / "THIRD_PARTY_NOTICES.txt")
+    for path in candidates:
+        if path.is_file():
+            print(path.read_text(encoding="utf-8"))
+            return 0
+    print("THIRD_PARTY_NOTICES.txt not found in this build")
+    return 1
+
+
 def selftest() -> int:
     """Verify that all bundled modules, dependencies and locales load."""
     import importlib
@@ -134,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "--selftest":
         return selftest()
+    if args and args[0] == "--licenses":
+        return show_licenses()
     if args:
         from app.cli import main as cli_main
 

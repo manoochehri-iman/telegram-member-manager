@@ -468,8 +468,16 @@ class ControlBot:
                         step="idle", lang=lang,
                     )
                     return
-                if not self.db.list_chats("source"):
+                sources = self.db.list_chats("source")
+                if not sources:
                     await self._setup_reply(cq, t(lang, "setup_need_source"), step="idle", lang=lang)
+                    return
+                if not any(c.collection_authorized for c in sources):
+                    await self._setup_reply(
+                        cq,
+                        t(lang, "warn_prefix", error="source not authorized for collection"),
+                        step="idle", lang=lang,
+                    )
                     return
                 async with self._action_lock:
                     try:

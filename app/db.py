@@ -16,7 +16,7 @@ from app.models import AccountRecord, ChatRecord, MemberRecord, iso, parse_dt, u
 
 log = get_logger("db")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
@@ -45,6 +45,22 @@ CREATE TABLE IF NOT EXISTS chats (
     last_scanned_at TEXT,
     scan_cursor_id INTEGER NOT NULL DEFAULT 0,
     joined_by INTEGER,
+    created_at TEXT NOT NULL,
+    collection_authorized INTEGER NOT NULL DEFAULT 0,
+    authorization_basis TEXT,
+    authorized_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS consents (
+    user_id INTEGER PRIMARY KEY,
+    granted_at TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_consents_active ON consents(revoked_at);
+
+CREATE TABLE IF NOT EXISTS backups (
+    path TEXT PRIMARY KEY,
     created_at TEXT NOT NULL
 );
 
@@ -133,6 +149,8 @@ class Database:
             p = Path(path)
             self.path = p if p.is_absolute() else settings.db_file.parent.parent / p
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Fail closed before SQLite creates the database and its WAL/SHM sidecars.
+        restrict_private_dir(self.path.parent)
         self._init()
 
     @contextmanager
@@ -159,30 +177,66 @@ class Database:
                         f"Database schema version {version} is newer than supported {SCHEMA_VERSION}"
                     )
                 conn.executescript(SCHEMA)
-                if version == 0:
+                # Existing v1 databases predate chat authorization metadata.
+                columns = {row["name"] for row in conn.execute("PRAGMA table_info(chats)")}
+                for name, ddl in (
+                    ("collection_authorized", "INTEGER NOT NULL DEFAULT 0"),
+                    ("authorization_basis", "TEXT"),
+                    ("authorized_at", "TEXT"),
+                ):
+                    if name not in columns:
+                        conn.execute(f"ALTER TABLE chats ADD COLUMN {name} {ddl}")
+                if version < SCHEMA_VERSION:
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except sqlite3.DatabaseError as exc:
             raise RuntimeError("Database file is corrupt or unreadable") from exc
-        restrict_private_dir(self.path.parent)
-        restrict_private_file(self.path)
 
     def backup(self, dest: str | Path) -> Path:
-        """Create a WAL-consistent backup using SQLite's online backup API."""
+        """Create a WAL-consistent backup confined to the database directory."""
         target = Path(dest)
-        if target.resolve() == self.path.resolve():
+        if not target.is_absolute():
+            target = self.path.parent / target
+        target = target.resolve()
+        db_dir = self.path.parent.resolve()
+        if target == self.path.resolve():
             raise ValueError("Backup path must differ from the database path")
+        if not target.is_relative_to(db_dir):
+            raise ValueError("Backup path must stay inside the database directory")
         target.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as src:
-            dst = sqlite3.connect(target)
-            try:
-                src.backup(dst)
-                if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                    raise RuntimeError("Backup failed integrity check")
-            finally:
-                dst.close()
         restrict_private_dir(target.parent)
-        restrict_private_file(target)
+        try:
+            with self.connect() as src:
+                dst = sqlite3.connect(target)
+                try:
+                    src.backup(dst)
+                    if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise RuntimeError("Backup failed integrity check")
+                finally:
+                    dst.close()
+            restrict_private_file(target)
+        except Exception:
+            # Never leave a partially written or unprotected copy behind.
+            for candidate in (target, *(
+                target.with_name(target.name + suffix)
+                for suffix in ("-wal", "-shm", "-journal")
+            )):
+                candidate.unlink(missing_ok=True)
+            raise
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO backups(path, created_at) VALUES (?, ?) "
+                "ON CONFLICT(path) DO UPDATE SET created_at=excluded.created_at",
+                (str(target), iso(utcnow()) or ""),
+            )
         return target
+
+    @staticmethod
+    def _unlink_backups(paths: list[str]) -> None:
+        for raw in paths:
+            try:
+                Path(raw).unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("could not delete backup: %s", type(exc).__name__)
 
     # ── Pending (unresolved / dry-run) chats ─────────────────────────
     def add_pending_chat(self, link: str, kind: str = "source") -> None:
@@ -398,6 +452,72 @@ class Database:
                 (cursor_id, iso(utcnow()), chat_id),
             )
 
+    def authorize_collection(self, entity_id: int, basis: str) -> ChatRecord:
+        """Record explicit operator authorization to collect from a source chat."""
+        basis = (basis or "").strip()
+        if not basis:
+            raise ValueError("Authorization basis/evidence must not be empty")
+        now = iso(utcnow()) or ""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE chats SET collection_authorized=1, authorization_basis=?, authorized_at=? "
+                "WHERE entity_id=?",
+                (basis[:500], now, entity_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("Chat is not registered; add the source first")
+        chat = self.get_chat(entity_id)
+        assert chat is not None
+        return chat
+
+    def revoke_collection_authorization(self, entity_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE chats SET collection_authorized=0, authorization_basis=NULL, "
+                "authorized_at=NULL WHERE entity_id=?",
+                (entity_id,),
+            )
+
+    # ── Consent registry ─────────────────────────────────────────────
+    def record_consent(self, user_id: int, evidence: str, *, granted_at: datetime | None = None) -> None:
+        """Store explicit, attributable consent for one Telegram user ID."""
+        if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+            raise ValueError("user_id must be a positive integer")
+        evidence = (evidence or "").strip()
+        if not evidence:
+            raise ValueError("Consent evidence must not be empty")
+        when = iso(granted_at or utcnow()) or ""
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO consents(user_id, granted_at, evidence, revoked_at) VALUES (?, ?, ?, NULL) "
+                "ON CONFLICT(user_id) DO UPDATE SET "
+                "granted_at=excluded.granted_at, evidence=excluded.evidence, revoked_at=NULL",
+                (user_id, when, evidence[:1000]),
+            )
+
+    def revoke_consent(self, user_id: int) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "UPDATE consents SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",
+                (iso(utcnow()), user_id),
+            )
+            return cur.rowcount > 0
+
+    def has_active_consent(self, user_id: int) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM consents WHERE user_id=? AND revoked_at IS NULL", (user_id,)
+            ).fetchone()
+            return row is not None
+
+    def list_consents(self, *, include_revoked: bool = False) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            sql = "SELECT * FROM consents"
+            if not include_revoked:
+                sql += " WHERE revoked_at IS NULL"
+            sql += " ORDER BY user_id"
+            return [dict(r) for r in conn.execute(sql)]
+
     # ── Members & events ─────────────────────────────────────────────
     def record_event(
         self,
@@ -413,6 +533,12 @@ class Database:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
+                consent = conn.execute(
+                    "SELECT 1 FROM consents WHERE user_id=? AND revoked_at IS NULL",
+                    (user_id,),
+                ).fetchone()
+                if consent is None:
+                    raise PermissionError("Explicit consent is required before storing member data")
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO member_events"
                     "(user_id, chat_id, message_id, message_date, account_id) VALUES (?, ?, ?, ?, ?)",
@@ -467,6 +593,7 @@ class Database:
         min_messages: int = 1,
         exclude_bots: bool = True,
         include_excluded: bool = False,
+        require_consent: bool = False,
     ) -> list[MemberRecord]:
         sql = "SELECT * FROM members WHERE activity_score >= ?"
         params: list[Any] = [min_messages]
@@ -474,6 +601,11 @@ class Database:
             sql += " AND is_bot = 0"
         if not include_excluded:
             sql += " AND excluded = 0"
+        if require_consent:
+            sql += (
+                " AND EXISTS (SELECT 1 FROM consents c "
+                "WHERE c.user_id = members.user_id AND c.revoked_at IS NULL)"
+            )
         sql += " ORDER BY activity_score DESC, last_seen_at DESC"
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -498,74 +630,141 @@ class Database:
                 "UPDATE members SET excluded=1, exclude_reason=? WHERE user_id=?", (reason, user_id)
             )
 
+    @staticmethod
+    def _empty_purge_result() -> dict[str, int]:
+        return {
+            "members": 0, "events": 0, "job_items": 0, "consents": 0,
+            "activity_log": 0, "pending_chats": 0, "jobs": 0, "backups": 0,
+        }
+
     def purge_member(self, user_id: int, *, dry_run: bool = False) -> dict[str, int]:
-        """Permanently delete one member and all related events and job items."""
+        """Permanently delete one member, related records and managed backups."""
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                exists = conn.execute(
+                result = self._empty_purge_result()
+                result["members"] = 1 if conn.execute(
                     "SELECT 1 FROM members WHERE user_id=?", (user_id,)
-                ).fetchone() is not None
-                events = int(conn.execute(
+                ).fetchone() is not None else 0
+                result["events"] = int(conn.execute(
                     "SELECT COUNT(*) FROM member_events WHERE user_id=?", (user_id,)
                 ).fetchone()[0])
-                items = int(conn.execute(
+                result["job_items"] = int(conn.execute(
                     "SELECT COUNT(*) FROM job_items WHERE user_id=?", (user_id,)
                 ).fetchone()[0])
+                result["consents"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM consents WHERE user_id=?", (user_id,)
+                ).fetchone()[0])
+                result["activity_log"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM activity_log WHERE "
+                    "CASE WHEN json_valid(extra) THEN json_extract(extra, '$.user_id') END = ?",
+                    (user_id,),
+                ).fetchone()[0])
+                backup_paths = [
+                    r["path"] for r in conn.execute("SELECT path FROM backups")
+                ]
+                result["backups"] = len(backup_paths)
                 if dry_run:
                     conn.rollback()
-                else:
-                    if exists:
-                        conn.execute("DELETE FROM members WHERE user_id=?", (user_id,))
-                    conn.execute("DELETE FROM member_events WHERE user_id=?", (user_id,))
-                    conn.execute("DELETE FROM job_items WHERE user_id=?", (user_id,))
-                    conn.commit()
-                return {"members": 1 if exists else 0, "events": events, "job_items": items}
+                    return result
+                conn.execute("DELETE FROM members WHERE user_id=?", (user_id,))
+                conn.execute("DELETE FROM member_events WHERE user_id=?", (user_id,))
+                conn.execute("DELETE FROM job_items WHERE user_id=?", (user_id,))
+                conn.execute("DELETE FROM consents WHERE user_id=?", (user_id,))
+                conn.execute(
+                    "DELETE FROM activity_log WHERE "
+                    "CASE WHEN json_valid(extra) THEN json_extract(extra, '$.user_id') END = ?",
+                    (user_id,),
+                )
+                conn.execute("DELETE FROM backups")
+                conn.commit()
+                self._unlink_backups(backup_paths)
+                return result
             except Exception:
                 conn.rollback()
                 raise
 
     def purge_expired_members(self, retention_days: int, *, dry_run: bool = False) -> dict[str, int]:
-        """Delete members (and their events/job items) not seen within ``retention_days``."""
+        """Delete stale member data, logs, pending links, jobs and backups."""
         if retention_days <= 0:
             raise ValueError("retention_days must be a positive integer")
         cutoff = iso(utcnow() - timedelta(days=retention_days)) or ""
         # A member collected today from older history must not be purged
         # immediately: retain until both activity and collection are stale.
         stale = "MAX(COALESCE(last_seen_at,''), COALESCE(collected_at,'')) < ?"
+        terminal = "('completed','partial','failed','stopped')"
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
-                members = int(conn.execute(
+                result = self._empty_purge_result()
+                result["members"] = int(conn.execute(
                     f"SELECT COUNT(*) FROM members WHERE {stale}", (cutoff,)
                 ).fetchone()[0])
-                if members == 0:
-                    conn.rollback()
-                    return {"members": 0, "events": 0, "job_items": 0}
+                result["events"] = int(conn.execute(
+                    f"SELECT COUNT(*) FROM member_events WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                ).fetchone()[0])
+                result["job_items"] = int(conn.execute(
+                    f"SELECT COUNT(*) FROM job_items WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                ).fetchone()[0])
+                result["consents"] = int(conn.execute(
+                    f"SELECT COUNT(*) FROM consents WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                ).fetchone()[0])
+                old_jobs = conn.execute(
+                    f"SELECT id FROM jobs WHERE status IN {terminal} "
+                    "AND COALESCE(finished_at, created_at) < ?",
+                    (cutoff,),
+                ).fetchall()
+                old_job_ids = [int(r["id"]) for r in old_jobs]
+                result["jobs"] = len(old_job_ids)
+                if old_job_ids:
+                    placeholders = ",".join("?" for _ in old_job_ids)
+                    result["job_items"] += int(conn.execute(
+                        f"SELECT COUNT(*) FROM job_items WHERE job_id IN ({placeholders}) "
+                        f"AND (user_id IS NULL OR user_id NOT IN "
+                        f"(SELECT user_id FROM members WHERE {stale}))",
+                        (*old_job_ids, cutoff),
+                    ).fetchone()[0])
+                result["activity_log"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM activity_log WHERE ts < ?", (cutoff,)
+                ).fetchone()[0])
+                result["pending_chats"] = int(conn.execute(
+                    "SELECT COUNT(*) FROM pending_chats WHERE created_at < ?", (cutoff,)
+                ).fetchone()[0])
+                backup_paths = [
+                    r["path"] for r in conn.execute(
+                        "SELECT path FROM backups WHERE created_at < ?", (cutoff,)
+                    )
+                ]
+                result["backups"] = len(backup_paths)
                 if dry_run:
-                    events = int(conn.execute(
-                        f"SELECT COUNT(*) FROM member_events WHERE user_id IN "
-                        f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
-                    ).fetchone()[0])
-                    items = int(conn.execute(
-                        f"SELECT COUNT(*) FROM job_items WHERE user_id IN "
-                        f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
-                    ).fetchone()[0])
                     conn.rollback()
-                    return {"members": members, "events": events, "job_items": items}
-                events = int(conn.execute(
+                    return result
+                conn.execute(
                     f"DELETE FROM member_events WHERE user_id IN "
                     f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
-                ).rowcount)
-                items = int(conn.execute(
+                )
+                conn.execute(
                     f"DELETE FROM job_items WHERE user_id IN "
                     f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
-                ).rowcount)
-                deleted = int(conn.execute(
-                    f"DELETE FROM members WHERE {stale}", (cutoff,)
-                ).rowcount)
+                )
+                conn.execute(
+                    f"DELETE FROM consents WHERE user_id IN "
+                    f"(SELECT user_id FROM members WHERE {stale})", (cutoff,)
+                )
+                conn.execute(f"DELETE FROM members WHERE {stale}", (cutoff,))
+                if old_job_ids:
+                    placeholders = ",".join("?" for _ in old_job_ids)
+                    conn.execute(f"DELETE FROM job_items WHERE job_id IN ({placeholders})", old_job_ids)
+                    conn.execute(f"DELETE FROM jobs WHERE id IN ({placeholders})", old_job_ids)
+                conn.execute("DELETE FROM activity_log WHERE ts < ?", (cutoff,))
+                conn.execute("DELETE FROM pending_chats WHERE created_at < ?", (cutoff,))
+                conn.execute("DELETE FROM backups WHERE created_at < ?", (cutoff,))
                 conn.commit()
-                return {"members": deleted, "events": events, "job_items": items}
+                self._unlink_backups(backup_paths)
+                return result
             except Exception:
                 conn.rollback()
                 raise

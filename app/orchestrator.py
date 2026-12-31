@@ -47,6 +47,7 @@ class Orchestrator:
         return self.active_task is not None and not self.active_task.done()
 
     async def _send(self, text: str) -> None:
+        text = redact(text)
         log.info(text)
         if self.notify:
             try:
@@ -79,6 +80,34 @@ class Orchestrator:
             joined_by=acc_id,
         )
         return t(self.lang, "orch_source_added", title=chat.title or ref.label, id=chat.entity_id)
+
+    def _find_registered_chat(self, raw_link: str):
+        ref = parse_chat_link(raw_link)
+        for chat in self.db.list_chats():
+            if ref.mode == "entity_id" and chat.entity_id == int(ref.value):
+                return chat
+            if ref.mode == "username" and (chat.username or "").lower() == str(ref.value).lower():
+                return chat
+            if ref.mode == "invite" and chat.invite_hash == str(ref.value):
+                return chat
+        return None
+
+    def authorize_source(self, raw_link: str, basis: str) -> str:
+        """Record explicit authorization for an already-registered source chat."""
+        match = self._find_registered_chat(raw_link)
+        if match is None:
+            raise RuntimeError("Source chat is not registered. Add it first.")
+        chat = self.db.authorize_collection(match.entity_id, basis)
+        self.db.log_event("INFO", "source", f"collection authorized for chat={chat.id}")
+        return f"Collection authorized for {chat.title or chat.entity_id}"
+
+    def revoke_source_authorization(self, raw_link: str) -> str:
+        match = self._find_registered_chat(raw_link)
+        if match is None:
+            raise RuntimeError("Source chat is not registered.")
+        self.db.revoke_collection_authorization(match.entity_id)
+        self.db.log_event("INFO", "source", f"collection authorization revoked for chat={match.id}")
+        return f"Collection authorization revoked for {match.title or match.entity_id}"
 
     async def _target_admin_ids(self, entity: Any) -> list[int]:
         """Connected accounts that administer ``entity`` (read-only check)."""
@@ -146,14 +175,30 @@ class Orchestrator:
         if kind in (JobKind.COLLECT, JobKind.FULL) and lookback_days is not None:
             if isinstance(lookback_days, bool) or not isinstance(lookback_days, int) or lookback_days <= 0:
                 raise RuntimeError("lookback_days must be a positive integer")
+        if kind in (JobKind.COLLECT, JobKind.FULL):
+            if not any(c.collection_authorized for c in self.db.list_chats("source")):
+                raise RuntimeError(
+                    "No source chat is authorized for collection. Authorize a source "
+                    "and record explicit member consent first."
+                )
+            if not self.db.list_consents():
+                raise RuntimeError(
+                    "No active member consent records. Record explicit member consent "
+                    "before collecting."
+                )
         if limit is not None:
             if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
                 raise RuntimeError("limit must be a positive integer")
         if kind in (JobKind.MIGRATE, JobKind.FULL):
             if not self.db.get_target_chat():
                 raise RuntimeError("Target group is not configured. Use /settarget <link> first.")
-            if not self.db.list_members(min_messages=settings.min_messages):
-                raise RuntimeError("No active members collected yet. Run /collect first.")
+            if not self.db.list_members(
+                min_messages=settings.min_messages, require_consent=True
+            ):
+                raise RuntimeError(
+                    "No consenting active members collected yet. Record explicit consent "
+                    "for each member before migration."
+                )
 
     def start(
         self,
@@ -277,10 +322,10 @@ class Orchestrator:
         except Exception as exc:
             log.warning("retention purge failed: %s", safe_error(exc))
             return
-        if removed["members"]:
+        if any(removed.values()):
             log.info(
-                "retention purge removed %s members, %s events and %s job items older than %s days",
-                removed["members"], removed["events"], removed["job_items"], days,
+                "retention purge (>%s days): %s",
+                days, redact(str(removed))[:240],
             )
 
     async def _join_sources(self) -> int:
