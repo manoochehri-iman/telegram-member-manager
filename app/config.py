@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-ROOT = Path(__file__).resolve().parent.parent
+if getattr(sys, "frozen", False):
+    # Single-file executable: keep .env, sessions, data and logs next to the exe
+    # (not inside PyInstaller's temporary extraction directory).
+    ROOT = Path(sys.executable).resolve().parent
+else:
+    ROOT = Path(__file__).resolve().parent.parent
 
 PLACEHOLDER_API_ID = 123456
 PLACEHOLDER_API_HASH = "0123456789abcdef0123456789abcdef"
