@@ -30,7 +30,6 @@ BOT_TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,}$")
 MY_TELEGRAM_URL = "https://my.telegram.org/apps"
 BOTFATHER_URL = "https://t.me/BotFather"
 USERINFO_URL = "https://t.me/userinfobot"
-README_URL = "https://github.com/manoochehri-iman/telegram-member-manager#readme"
 
 
 class WizardIO:
@@ -264,7 +263,6 @@ class SetupWizard:
                 io.say("preview_failed", error=safe_error(exc))
 
         io.say("complete")
-        io.line(f"   {README_URL}")
         return 0
 
 
