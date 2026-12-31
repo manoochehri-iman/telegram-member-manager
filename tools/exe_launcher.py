@@ -27,7 +27,7 @@ PAYLOAD_FILES = (
     "pyproject.toml",
     "config/settings.example.json",
 )
-PAYLOAD_DIRS = ("app",)
+PAYLOAD_DIRS = ("app", "docs")
 EXCLUDED_PARTS = frozenset({".git", ".venv", ".tools", "dist", "build", "__pycache__", "sessions", "data", "logs"})
 EXCLUDED_SUFFIXES = (".pyc", ".pyo", ".session", ".session-journal")
 EXCLUDED_NAMES = frozenset({".env", "state.db", "app.log"})
