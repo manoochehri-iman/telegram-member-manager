@@ -140,7 +140,7 @@ class AccountPool:
                 self._pending[id(client)] = client
                 await client.connect()
                 if not await client.is_user_authorized():
-                    log.warning("account=%s (%s) is NOT authorized; run login first", acc.id, acc.phone)
+                    log.warning("account=%s is NOT authorized; run login first", acc.id)
                     self.db.set_account_status(acc.id, AccountStatus.DISCONNECTED)
                     return None
                 me = await client.get_me()
@@ -155,7 +155,7 @@ class AccountPool:
                     except ValueError:
                         pass
                 self.db.set_account_status(acc.id, status)
-                log.info("account=%s connected as %s", acc.id, getattr(me, "phone", acc.phone))
+                log.info("account=%s connected", acc.id)
                 return client
             except SessionInUseError as exc:
                 # Another process (likely the bot) owns this session: skip without
@@ -327,7 +327,7 @@ class AccountPool:
                 await self._disconnect_quietly(old_client)
             lock_acquired = False  # newly registered client keeps the session lock
             self._rr = itertools.cycle(list(self.clients))
-            log.info("logged in account=%s phone=%s", acc.id, real_phone)
+            log.info("logged in account=%s", acc.id)
             return acc
         except Exception:
             if client is not None:
@@ -345,12 +345,14 @@ class AccountPool:
             return acc.session_string
         session = StringSession()
         old = client.session
+        # MemorySession exposes these as read-only properties.
         session.auth_key = old.auth_key
-        session.dc_id = old.dc_id
-        session.server_address = old.server_address
-        session.port = old.port
+        session._dc_id = old.dc_id
+        session._server_address = old.server_address
+        session._port = old.port
+        # Do not persist an exported StringSession in the database: it stays in
+        # memory only and the CLI writes it directly to an owner-only file.
         result = session.save()
-        self.db.set_session_string(account_id, result)
         return result
 
     async def close(self) -> None:

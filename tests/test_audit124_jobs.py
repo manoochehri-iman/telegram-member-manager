@@ -53,7 +53,9 @@ class JobStatusAuditTests(unittest.IsolatedAsyncioTestCase):
         self.client = _Client()
         self.pool.clients[self.acc.id] = self.client
         self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
         self.db.upsert_chat(-100999, title="Target", username="tgt", kind="target")
+        self.db.record_consent(42, "unit-test fixture")
         self.db.record_event(
             42, self.db.get_chat(-100123).id, 1, datetime.now(timezone.utc),
             self.acc.id, MemberRecord(user_id=42, first_name="U"),

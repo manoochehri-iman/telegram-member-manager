@@ -90,6 +90,9 @@ class ChatRecord:
     scan_cursor_id: int = 0
     joined_by: int | None = None
     created_at: str = field(default_factory=lambda: iso(utcnow()) or "")
+    collection_authorized: bool = False
+    authorization_basis: str | None = None
+    authorized_at: str | None = None
 
 
 @dataclass(slots=True)

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from telethon import errors
 from telethon.tl.types import PeerUser
 
-from app.account_manager import AccountPool
+from app.account_manager import AccountPool, FloodStop
 from app.collector import Collector
 from app.db import Database
 from app.models import iso, utcnow
@@ -68,6 +68,10 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.pool = AccountPool(self.db)
         self.acc = self.db.add_account("+989121234567", "rel_session")
         self.db.set_account_status(self.acc.id, "active")
+        self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
+        for uid in (42, 43, 44):
+            self.db.record_consent(uid, "unit-test fixture")
         self.pool.clients[self.acc.id] = _Client()
 
     async def asyncTearDown(self):
@@ -88,20 +92,21 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chosen.id, self.acc.id)
         self.assertEqual(self.db.get_account(self.acc.id).status, "active")
 
-    async def test_collector_advances_cursor_and_records_flood_on_retry(self):
+    async def test_collector_stops_on_short_flood_wait_without_retry(self):
         # Telethon yields messages newest -> oldest.
         client = _Client(messages=[_msg(43, 106), _msg(42, 105)], flood_after_first=True)
         self.pool.clients[self.acc.id] = client
-        self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
         chat = self.db.get_chat(-100123)
         collector = Collector(self.db, self.pool)
 
-        with patch("app.collector.asyncio.sleep", return_value=None):
-            summary = await collector.collect_chat(chat, self.acc, lookback_days=30)
+        with self.assertRaises(FloodStop) as ctx:
+            await collector.collect_chat(chat, self.acc, lookback_days=30)
 
-        self.assertEqual(client.max_ids, [None, 106])
-        self.assertEqual(summary["new_events"], 2)
-        self.assertEqual(summary["cursor"], 105)
+        self.assertIn("FloodWait", str(ctx.exception))
+        # No retry and no account rotation: the scan is attempted exactly once.
+        self.assertEqual(client.max_ids, [None])
+        self.assertEqual(self.db.get_chat(-100123).scan_cursor_id, 106)
+        self.assertEqual(self.db.member_stats()["events"], 1)
         self.assertEqual(self.db.get_account(self.acc.id).status, "cooldown")
 
     async def test_hourly_and_daily_quotas_survive_window_rollover(self):

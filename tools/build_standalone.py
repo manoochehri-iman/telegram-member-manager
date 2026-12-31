@@ -109,6 +109,7 @@ def main() -> int:
         "--specpath", str(work),
         "--paths", str(ROOT),
         "--add-data", f"{ROOT / 'app' / 'locales'}{sep}app/locales",
+        "--add-data", f"{ROOT / 'THIRD_PARTY_NOTICES.txt'}{sep}.",
         "--exclude-module", "PyInstaller",
         "--exclude-module", "pytest",
         "--exclude-module", "tkinter",

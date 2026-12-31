@@ -49,7 +49,9 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.db.set_account_status(self.acc.id, "active")
         self.pool.clients[self.acc.id] = _Client()
         self.db.upsert_chat(-100123, title="Source", username="src", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
         self.db.upsert_chat(-100999, title="Target", username="tgt", kind="target")
+        self.db.record_consent(1, "unit-test fixture")
 
     async def asyncTearDown(self):
         self.tmp.cleanup()

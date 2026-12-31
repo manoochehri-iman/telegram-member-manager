@@ -45,6 +45,7 @@ class DbIntegrityTests(unittest.TestCase):
     def test_record_event_rolls_back_event_if_member_write_fails(self) -> None:
         db = Database(str(self.path))
         chat = db.upsert_chat(-100123, title="Source")
+        db.record_consent(42, "unit-test fixture")
         with db.connect() as conn:
             conn.execute(
                 "CREATE TRIGGER fail_member BEFORE INSERT ON members "
@@ -61,6 +62,7 @@ class DbIntegrityTests(unittest.TestCase):
     def test_backup_captures_wal_data_and_passes_integrity_check(self) -> None:
         db = Database(str(self.path))
         chat = db.upsert_chat(-100123, title="Source")
+        db.record_consent(42, "unit-test fixture")
         db.record_event(
             42, chat.id, 7, datetime.now(timezone.utc), None,
             MemberRecord(user_id=42, first_name="U"),
@@ -85,6 +87,7 @@ class DbIntegrityTests(unittest.TestCase):
         db_path = Path(self.tmp.name) / "cli.db"
         db = Database(str(db_path))
         chat = db.upsert_chat(-100123, title="Source")
+        db.record_consent(42, "unit-test fixture")
         db.record_event(
             42, chat.id, 1, datetime.now(timezone.utc), None,
             MemberRecord(user_id=42, first_name="U"),

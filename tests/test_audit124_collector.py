@@ -65,6 +65,9 @@ class CollectorCursorTests(unittest.IsolatedAsyncioTestCase):
         self.acc = self.db.add_account("+989121234567", "cursor_session")
         self.db.set_account_status(self.acc.id, "active")
         self.db.upsert_chat(-100123, title="Source", kind="source")
+        self.db.authorize_collection(-100123, "unit-test fixture")
+        for uid in range(40, 51):
+            self.db.record_consent(uid, "unit-test fixture")
 
     async def asyncTearDown(self):
         self.tmp.cleanup()

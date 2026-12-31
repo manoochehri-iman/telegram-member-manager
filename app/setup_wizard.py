@@ -82,6 +82,7 @@ def update_env_file(path: Path, updates: dict[str, str]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(out) + "\n")
+        restrict_private_file(tmp)
         os.replace(tmp, path)
         restrict_private_file(path)
     finally:
@@ -177,6 +178,9 @@ class SetupWizard:
         io.say("banner")
         io.say("safety")
 
+        if hasattr(self.rt, "purge_expired_members"):
+            self.rt.purge_expired_members()
+
         # Setup is always read-only: force DRY-RUN even if .env previously had LIVE.
         self.updates["ENABLE_REAL_ACTIONS"] = "false"
         self.updates["OWNED_TARGET_ONLY"] = "true"
@@ -249,18 +253,25 @@ class SetupWizard:
             except Exception as exc:
                 io.say("target_error", error=safe_error(exc))
 
-        if self.rt.db.list_chats("source"):
+        source_chats = self.rt.db.list_chats("source")
+        if source_chats:
             io.say("step_preview")
-            try:
-                results = await self.rt.orch.collector.collect_all()
-                stats = self.rt.db.member_stats()
-                io.say(
-                    "preview_stats",
-                    events=sum(r.get("new_events", 0) for r in results),
-                    total=stats["total"],
+            if not any(getattr(c, "collection_authorized", False) for c in source_chats):
+                io.line(
+                    "   Collection preview skipped: authorize a source and record member "
+                    "consent before collecting."
                 )
-            except Exception as exc:
-                io.say("preview_failed", error=safe_error(exc))
+            else:
+                try:
+                    results = await self.rt.orch.collector.collect_all()
+                    stats = self.rt.db.member_stats()
+                    io.say(
+                        "preview_stats",
+                        events=sum(r.get("new_events", 0) for r in results),
+                        total=stats["total"],
+                    )
+                except Exception as exc:
+                    io.say("preview_failed", error=safe_error(exc))
 
         io.say("complete")
         return 0
