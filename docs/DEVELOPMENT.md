@@ -20,9 +20,15 @@ Build the launcher once with `python tools/build_exe.py` → `dist/MemberManager
 
 Developer smoke test: `MemberManager.exe --check --target <temp-dir>` extracts the payload into a temporary folder without launching anything.
 
+### Single-file self-contained build
+
+`python tools/build_standalone.py` builds `dist/standalone/MemberManager.exe` (≈20.5 MB on Windows): a one-file PyInstaller bundle containing Python, all runtime dependencies, application modules and locale catalogs. Double-clicking it shows the language picker and guided setup wizard on first use, then starts the control bot. Local state (`.env`, `sessions/`, `data/`, `logs/`) is stored next to the executable. Command-line arguments are forwarded to the normal CLI (`MemberManager.exe login <phone>`, `MemberManager.exe mode`, `MemberManager.exe --help`), and `MemberManager.exe --selftest` verifies bundled imports and all 29 catalogs without network access.
+
+No source files are extracted next to the executable, and the build refuses sources containing secrets or the author's repository/name. The executable still contains Python bytecode inside the PyInstaller archive (not plain source), so treat it as obfuscation, not DRM. Sign it with `python tools/sign_exe.py --exe dist\standalone\MemberManager.exe --pfx ...` (or `--self-signed` for local testing).
+
 ## Project layout
 
-`app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `control.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `permissions.py`, `safety.py`, `session_lock.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `tools/sign_exe.py`, `install.bat`, `install.sh`, `run.bat`.
+`app/` (core package — `cli.py`, `bot.py`, `runtime.py`, `orchestrator.py`, `account_manager.py`, `joiner.py`, `collector.py`, `migrator.py`, `db.py`, `control.py`, `rate_limiter.py`, `config.py`, `i18n.py`, `logging_setup.py`, `permissions.py`, `safety.py`, `session_lock.py`, `setup_wizard.py`, `locales/`), `tests/`, `docs/`, `tools/gen_graph.py`, `tools/exe_launcher.py`, `tools/build_exe.py`, `tools/build_standalone.py`, `tools/standalone_entry.py`, `tools/sign_exe.py`, `install.bat`, `install.sh`, `run.bat`.
 
 ## One process per session file (enforced)
 
